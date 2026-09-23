@@ -2,13 +2,17 @@
 #include <ossia/dataflow/graph/graph_utils.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
 
+#include <avnd/binding/ossia/data_node.hpp>
 #include <avnd/binding/ossia/mono_audio_node.hpp>
 #include <avnd/binding/ossia/ossia_audio_node.hpp>
 #include <catch2/catch_test_macros.hpp>
 #include <halp/audio.hpp>
 #include <halp/controls.hpp>
+#include <halp/meta.hpp>
 
 #include <memory>
+#include <optional>
+#include <string_view>
 #include <vector>
 
 // The nodes are driven the way libossia's graph drives them: each tick
@@ -89,6 +93,45 @@ struct MonoGain
   } inputs;
 
   float operator()(float in) { return in * inputs.gain; }
+};
+
+struct RunsOnce
+{
+  halp_flag(single_exec);
+  struct
+  {
+    halp::hslider_f32<"Level"> level;
+  } inputs;
+  void operator()() { }
+};
+
+//! Sends the level when pressed, and shows it at each tick
+struct Events
+{
+  struct
+  {
+    halp::impulse_button<"Go"> go;
+    halp::hslider_f32<"Level"> level;
+  } inputs;
+  struct
+  {
+    struct
+    {
+      static constexpr auto name() { return std::string_view{"Sent"}; }
+      enum widget
+      {
+        bargraph
+      };
+      std::optional<float> value;
+    } sent;
+    halp::hbargraph_f32<"Shown"> shown;
+  } outputs;
+  void operator()()
+  {
+    if(inputs.go)
+      outputs.sent.value = inputs.level.value;
+    outputs.shown.value = inputs.level.value;
+  }
 };
 
 //! An upstream box: what it writes in its outlet reaches the cable.
@@ -318,4 +361,73 @@ TEST_CASE("a per-channel processor keeps its controls without input", "[ossia][a
     ++instances;
   }
   REQUIRE(instances == 3);
+}
+
+TEST_CASE("the last control set waits for the host, without another tick", "[ossia][audio]")
+{
+  harness h;
+  auto node = h.make<MonoGain>();
+  h.connect(node, 0);
+  auto& gain = node->root_inputs()[1]->cast<ossia::value_port>();
+  auto& to_host = node->control.ins_buffer;
+
+  for(float v : {0.25f, 0.5f})
+  {
+    gain.write_value(v, 0);
+    h.tick(*node, {2});
+  }
+  REQUIRE(to_host.consume());
+  REQUIRE(get<0>(to_host.read_buffer()) == 0.5f);
+
+  // Once.
+  h.tick(*node, {2});
+  REQUIRE(!to_host.consume());
+}
+
+TEST_CASE("a processor that runs once hands its controls over", "[ossia][control]")
+{
+  harness h;
+  auto node = h.make<RunsOnce>();
+  node->root_inputs()[0]->cast<ossia::value_port>().write_value(0.5f, 0);
+  h.tick(*node);
+  h.tick(*node);
+  REQUIRE(node->control.ins_buffer.consume());
+  REQUIRE(get<0>(node->control.ins_buffer.read_buffer()) == 0.5f);
+}
+
+TEST_CASE("an optional value stays until the host has read it", "[ossia][control]")
+{
+  harness h;
+  auto node = h.make<Events>();
+  auto& go = node->root_inputs()[0]->cast<ossia::value_port>();
+  auto& level = node->root_inputs()[1]->cast<ossia::value_port>();
+  auto& ins = node->control.ins_buffer;
+  auto& outs = node->control.outs_buffer;
+
+  go.write_value(ossia::impulse{}, 0);
+  level.write_value(0.25f, 0);
+  h.tick(*node);
+  // Neither the press nor what it sent happens again
+  for(float v : {0.5f, 0.75f, 1.f})
+  {
+    level.write_value(v, 0);
+    h.tick(*node);
+  }
+  REQUIRE(ins.consume());
+  CHECK(get<0>(ins.read_buffer()));
+  CHECK(get<1>(ins.read_buffer()) == 1.f);
+  REQUIRE(outs.consume());
+  CHECK(get<0>(outs.read_buffer()) == std::optional{0.25f});
+  CHECK(get<1>(outs.read_buffer()) == 1.f);
+
+  // Read once, they are gone
+  for(float v : {0.5f, 0.75f, 1.f})
+  {
+    level.write_value(v, 0);
+    h.tick(*node);
+    REQUIRE(ins.consume());
+    CHECK(!get<0>(ins.read_buffer()));
+    REQUIRE(outs.consume());
+    CHECK(!get<0>(outs.read_buffer()));
+  }
 }

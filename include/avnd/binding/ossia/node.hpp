@@ -608,26 +608,54 @@ public:
 
   void process_smooth() { this->smooth.smooth_all(this->impl); }
 
-  typename controls_input_queue<T>::i_tuple make_controls_in_tuple()
+  // Copies the control values field by field into a buffer that was written
+  // before, so that the values that hold memory reuse it. Done whether or not
+  // the host listens: there may be no later tick to hand them over in.
+  template <typename Controls>
+  static void publish_controls(auto& ports, auto& buffer, auto& unread)
+  {
+    // An optional value is there for a single tick: the ticks that replace this
+    // one before the host reads it keep the value.
+    const bool keep = buffer.has_new_data();
+    auto& buf = buffer.write_buffer();
+    Controls::for_all_n(
+        ports, [&]<std::size_t N>(auto& field, avnd::predicate_index<N>) {
+      using namespace std;
+      if constexpr(avnd::optional_ish<std::decay_t<decltype(field.value)>>)
+      {
+        auto& last = get<N>(unread);
+        if(field.value || !keep)
+          last = field.value;
+        get<N>(buf) = last;
+      }
+      else
+      {
+        get<N>(buf) = field.value;
+      }
+    });
+    buffer.publish();
+  }
+
+  void publish_controls_in()
   {
     // We only care about the inputs of the first one, since they're all the same
     for(auto state : this->impl.full_state())
     {
-      return avnd::control_input_introspection<T>::filter_tuple(
-          state.inputs, [](auto& field) { return field.value; });
+      publish_controls<avnd::control_input_introspection<T>>(
+          state.inputs, this->control.ins_buffer, this->control.ins_unread);
+      break;
     }
-    return {};
   }
 
-  typename controls_output_queue<T>::o_tuple make_controls_out_tuple()
+  void publish_controls_out()
   {
     // Note that this does not yet make a lot of sens for polyphonic effects
     for(auto state : this->impl.full_state())
     {
-      return avnd::control_output_introspection<T>::filter_tuple(
-          state.outputs, [](auto& field) { return field.value; });
+      publish_controls<avnd::control_output_introspection<T>>(
+          state.outputs, this->control.outs_buffer, this->control.outs_unread);
+      break;
     }
-    return {};
   }
 
   void finish_run()
@@ -653,7 +681,7 @@ public:
       if(this->control.inputs_set.any())
       {
         // Notify the UI
-        this->control.ins_queue.enqueue(make_controls_in_tuple());
+        publish_controls_in();
         this->control.inputs_set.reset();
       }
     }
@@ -671,9 +699,8 @@ public:
     {
       if(this->control.outputs_set.any())
       {
-        // Notify the UI, unless nothing is listening
-        if(this->control.notify_ui.load(std::memory_order_relaxed))
-          this->control.outs_queue.enqueue(make_controls_out_tuple());
+        // Notify the UI
+        publish_controls_out();
         this->control.outputs_set.reset();
       }
     }
