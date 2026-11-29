@@ -18,3 +18,23 @@ concept has_clock_output = requires(T& t) {
   t.clock_out.running;
 };
 }
+
+namespace avnd
+{
+//! How the host follows its clock: its own follow_settings(), or a
+//! halp::follow_controls group named `interval_drive` in its inputs
+template <typename T>
+concept has_follow_settings
+    = requires(const T& t) { t.follow_settings(); } || requires(const T& t) {
+        t.inputs.interval_drive.settings();
+      };
+
+template <typename T>
+auto follow_settings(const T& t) noexcept
+{
+  if constexpr(requires { t.follow_settings(); })
+    return t.follow_settings();
+  else
+    return t.inputs.interval_drive.settings();
+}
+}
