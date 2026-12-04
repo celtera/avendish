@@ -21,6 +21,14 @@ namespace ao
  * channel, a vec2, vec3 or vec4 for two to four, a list beyond. A window is a
  * buffer, or a fixed interval, in which case the value is stamped with the
  * sample that ends the window.
+ *
+ * Far fewer values go out than samples come in, so what happens faster than
+ * the interval has to be dealt with before a value is taken:
+ * - Smoothing low-passes the signal first, so that a value stands for what is
+ *   around it and not for the one sample it falls on.
+ * - Envelope follows the level: it rises with the attack time, stays for the
+ *   hold time, and falls with the release time, so that a short peak between
+ *   two values is still seen by the next one.
  */
 struct CVToControl
 {
@@ -44,7 +52,8 @@ public:
     RMS,
     Peak,
     Min,
-    Max
+    Max,
+    Envelope
   };
 
   struct
@@ -55,7 +64,8 @@ public:
       halp_meta(
           description,
           "What is kept of each window: its last sample, mean, RMS, highest "
-          "absolute value, minimum or maximum")
+          "absolute value, minimum or maximum; Envelope follows the level "
+          "with the attack, hold and release times")
     } mode;
     struct : halp::knob_f32<"Interval", halp::range{0., 1000., 0.}>
     {
@@ -63,6 +73,33 @@ public:
           description,
           "Milliseconds between two values; 0 sends one for each buffer")
     } interval;
+    struct : halp::knob_f32<"Smoothing", halp::range{0., 1000., 0.}>
+    {
+      halp_meta(
+          description,
+          "Milliseconds of low-pass applied to the signal before it is "
+          "measured; 0 for none")
+    } smoothing;
+    struct : halp::knob_f32<"Attack", halp::range{0., 1000., 5.}>
+    {
+      halp_meta(description, "Envelope: milliseconds to rise to a higher level")
+    } attack;
+    struct : halp::knob_f32<"Hold", halp::range{0., 1000., 0.}>
+    {
+      halp_meta(
+          description, "Envelope: milliseconds a level is kept before it falls")
+    } hold;
+    struct : halp::knob_f32<"Release", halp::range{0., 5000., 100.}>
+    {
+      halp_meta(description, "Envelope: milliseconds to fall to a lower level")
+    } release;
+    struct : halp::toggle<"Decibels">
+    {
+      halp_meta(
+          description,
+          "Send the level of the measure in dB, 0 dB for 1, no lower than "
+          "-120 dB")
+    } decibels;
     struct : halp::spinbox_f32<"Scale", halp::range{-1000., 1000., 1.}>
     {
       halp_meta(description, "The value is the measure times Scale, plus Offset")
@@ -81,6 +118,13 @@ public:
       halp_meta(
           description, "With Only changes: how far a number has to move to be sent")
     } threshold;
+    struct : halp::toggle<"Relative threshold">
+    {
+      halp_meta(
+          description,
+          "The threshold is a fraction of the last value sent: 0.1 sends a "
+          "change of more than 10%")
+    } relative;
   } inputs;
 
   struct
@@ -93,6 +137,7 @@ public:
   {
     m_rate = s.rate > 0. ? s.rate : 44100.;
     m_acc.reserve(max_channels);
+    m_state.reserve(max_channels);
     m_out.reserve(max_channels);
     m_sent.reserve(max_channels);
     reset(0);
@@ -111,6 +156,17 @@ public:
     const double interval = double(inputs.interval.value) * 1e-3 * m_rate;
     const int window = interval >= 1. ? int(std::lround(interval)) : 0;
 
+    // 99% of the way in each of the times
+    const auto pole = [&](double ms) {
+      const double samples = ms * 1e-3 * m_rate;
+      return samples >= 1. ? 1. - std::exp(-4.6 / samples) : 1.;
+    };
+    const double smooth = pole(inputs.smoothing.value);
+    const bool envelope = inputs.mode.value == Envelope;
+    const double attack = pole(inputs.attack.value), release = pole(inputs.release.value);
+    const int hold
+        = std::max(0, int(std::lround(double(inputs.hold.value) * 1e-3 * m_rate)));
+
     int frame = 0;
     while(frame < frames)
     {
@@ -120,16 +176,44 @@ public:
       {
         const double* in = inputs.audio.samples[c];
         auto& a = m_acc[c];
-        for(int i = frame; i < until; i++)
+        auto& st = m_state[c];
+        double low = st.low;
+        if(envelope)
         {
-          const double v = in[i];
-          a.sum += v;
-          a.squares += v * v;
-          a.peak = std::max(a.peak, std::abs(v));
-          a.min = std::min(a.min, v);
-          a.max = std::max(a.max, v);
+          double env = st.envelope;
+          int held = st.held;
+          for(int i = frame; i < until; i++)
+          {
+            low += (in[i] - low) * smooth;
+            const double level = std::abs(low);
+            if(level >= env)
+            {
+              env += (level - env) * attack;
+              held = hold;
+            }
+            else if(held > 0)
+              held--;
+            else
+              env += (level - env) * release;
+          }
+          st.envelope = env;
+          st.held = held;
         }
-        a.last = in[until - 1];
+        else
+        {
+          for(int i = frame; i < until; i++)
+          {
+            low += (in[i] - low) * smooth;
+            const double v = low;
+            a.sum += v;
+            a.squares += v * v;
+            a.peak = std::max(a.peak, std::abs(v));
+            a.min = std::min(a.min, v);
+            a.max = std::max(a.max, v);
+          }
+          a.last = low;
+        }
+        st.low = low;
       }
       m_count += until - frame;
       frame = until;
@@ -152,18 +236,31 @@ private:
     double max{std::numeric_limits<double>::lowest()};
   };
 
+  //! What goes on from one window to the next, for each channel
+  struct State
+  {
+    //! The signal after Smoothing
+    double low{};
+    double envelope{};
+    //! Samples left before the envelope falls
+    int held{};
+  };
+
   void reset(int channels)
   {
     m_acc.assign(channels, Window{});
+    m_state.assign(channels, State{});
     m_count = 0;
     m_sent.clear();
     m_has_sent = false;
   }
 
-  double measure(const Window& a) const noexcept
+  double measure(const Window& a, const State& st) const noexcept
   {
     switch(inputs.mode.value)
     {
+      case Envelope:
+        return st.envelope;
       case Mean:
         return a.sum / m_count;
       case RMS:
@@ -186,18 +283,26 @@ private:
       return;
     const double scale = inputs.scale.value, offset = inputs.offset.value;
     m_out.clear();
-    for(const auto& a : m_acc)
+    const bool decibels = inputs.decibels.value;
+    for(std::size_t c = 0; c < m_acc.size(); c++)
     {
-      const double v = measure(a) * scale + offset;
+      double v = measure(m_acc[c], m_state[c]);
+      if(decibels)
+        v = 20. * std::log10(std::max(std::abs(v), 1e-6));
+      v = v * scale + offset;
       m_out.push_back(std::isfinite(v) ? float(v) : 0.f);
     }
 
     if(inputs.changes.value && m_has_sent && m_sent.size() == m_out.size())
     {
       const float threshold = std::max(0.f, float(inputs.threshold.value));
+      const bool relative = inputs.relative.value;
       bool moved = false;
       for(std::size_t c = 0; c < m_out.size() && !moved; c++)
-        moved = std::abs(m_out[c] - m_sent[c]) > threshold;
+      {
+        const float limit = relative ? threshold * std::abs(m_sent[c]) : threshold;
+        moved = std::abs(m_out[c] - m_sent[c]) > limit;
+      }
       if(!moved)
         return;
     }
@@ -233,6 +338,7 @@ private:
 
   double m_rate{44100.};
   std::vector<Window> m_acc;
+  std::vector<State> m_state;
   //! Samples in the current window
   int m_count{};
   std::vector<float> m_out, m_sent;
