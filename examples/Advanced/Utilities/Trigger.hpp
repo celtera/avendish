@@ -16,7 +16,10 @@ struct Trigger
   halp_meta(c_name, "avnd_trigger")
   halp_meta(category, "Control/Mappings")
   halp_meta(author, "Jean-Michaël Celerier")
-  halp_meta(description, "Send an impulse upon triggering")
+  halp_meta(
+      description,
+      "Send an impulse when the input enters or leaves a zone, and whether it "
+      "is in it")
   halp_meta(
       manual_url, "https://ossia.io/score-docs/processes/mapping-utilities.html#trigger")
   halp_meta(uuid, "37998523-7a8a-4d12-8bd9-37e49adea083")
@@ -48,6 +51,13 @@ struct Trigger
   {
     halp::val_port<"Enter", std::optional<halp::impulse>> enter;
     halp::val_port<"Leave", std::optional<halp::impulse>> leave;
+    struct : halp::val_port<"State", bool>
+    {
+      halp_meta(
+          description,
+          "Whether the input is above the range, or inside it, depending on the "
+          "mode: true from Enter to Leave")
+    } state;
   } outputs;
 
   bool state{};
@@ -60,6 +70,7 @@ struct Trigger
     inputs.input.value = inputs.ceil.value.start;
     outputs.enter.value.reset();
     outputs.leave.value.reset();
+    outputs.state.value = state;
   }
 
   void operator()(const halp::tick_musical& frames) noexcept
@@ -94,6 +105,7 @@ struct Trigger
         state = false;
       }
     }
+    outputs.state.value = state;
   }
 };
 }
