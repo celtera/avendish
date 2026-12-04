@@ -396,7 +396,7 @@ private:
 struct Compressor : DynamicsProcessor
 {
   halp_meta(name, "Compressor (old)")
-  halp_meta(category, "Audio/Effects")
+  halp_meta(category, "Audio/Effects/Dynamics")
   halp_meta(author, "ofxTonic library authors")
   halp_meta(c_name, "ofxtonic_compressor")
   halp_meta(description, "Dynamics compressor")
@@ -434,7 +434,7 @@ struct Compressor : DynamicsProcessor
 struct Compressor_v2 : DynamicsProcessor
 {
   halp_meta(name, "Compressor")
-  halp_meta(category, "Audio/Effects")
+  halp_meta(category, "Audio/Effects/Dynamics")
   halp_meta(author, "ofxTonic library authors")
   halp_meta(c_name, "ofxtonic_compressor_v2")
   halp_meta(description, "Dynamics compressor")
@@ -471,7 +471,7 @@ struct Compressor_v2 : DynamicsProcessor
 struct Limiter : PeakLimiter
 {
   halp_meta(name, "Limiter (old)")
-  halp_meta(category, "Audio/Effects")
+  halp_meta(category, "Audio/Effects/Dynamics")
   halp_meta(author, "ofxTonic library authors")
   halp_meta(c_name, "ofxtonic_limiter")
   halp_meta(
@@ -504,7 +504,7 @@ struct Limiter : PeakLimiter
 struct Limiter_v2 : PeakLimiter
 {
   halp_meta(name, "Limiter")
-  halp_meta(category, "Audio/Effects")
+  halp_meta(category, "Audio/Effects/Dynamics")
   halp_meta(author, "ofxTonic library authors")
   halp_meta(c_name, "ofxtonic_limiter_v2")
   halp_meta(
