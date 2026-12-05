@@ -269,10 +269,24 @@ struct process_before_run
       Field& ctrl, ossia::value_inlet& port, avnd::field_index<Idx>) const noexcept
   {
     init_value(ctrl, port, avnd::field_index<Idx>{});
+
+    using span_in = avnd::span_timed_parameter_input_introspection<Obj_T>;
+    static constexpr auto storage_index
+        = span_in::field_index_to_index(avnd::field_index<Idx>{});
+    auto& buf = get<storage_index>(self.control_buffers.span_timed_inputs);
+    using timed_type = typename std::decay_t<decltype(buf)>::value_type;
+
+    // clear_inputs empties the buffer after each tick. The capacity reserved
+    // in prepare covers one value per frame; denser input only allocates here.
     for(auto& [val, ts] : port->get_data())
     {
-      // FIXME
+      if(ts >= start && ts < start + frames)
+      {
+        auto& tv = buf.emplace_back(timed_type{.value = {}, .frame = int(ts - start)});
+        update_value(self, impl, ctrl, val, tv.value, avnd::field_index<Idx>{});
+      }
     }
+    ctrl.values = {buf.data(), buf.size()};
   }
 
   template <avnd::dynamic_sample_accurate_parameter_port Field, std::size_t Idx>

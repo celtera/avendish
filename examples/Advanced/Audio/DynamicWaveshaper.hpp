@@ -21,7 +21,7 @@ class DynamicWaveshaper
 public:
   halp_meta(name, "Dynamic Waveshaper")
   halp_meta(c_name, "avnd_dynamic_waveshaper")
-  halp_meta(category, "Audio/Distortion")
+  halp_meta(category, "Audio/Effects/Dynamics")
   halp_meta(author, "ossia score; Surge Synth Team")
   halp_meta(description, "Three-band waveshaping with dynamics and signed delayed feedback")
   halp_meta(uuid, "a4716e90-47a6-47bc-a8ec-9a41770018c5")
