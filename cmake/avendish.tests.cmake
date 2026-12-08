@@ -45,6 +45,7 @@ if(BUILD_TESTING)
 
   avnd_add_executable_test(test_introspection_many tests/test_introspection_many.cpp)
   avnd_add_executable_test(test_reflection tests/test_reflection.cpp)
+  avnd_add_executable_test(test_flat_tie tests/test_flat_tie.cpp)
   avnd_add_executable_test(test_dynamic_combobox tests/test_dynamic_combobox.cpp)
   avnd_add_executable_test(test_process_tick tests/test_process_tick.cpp)
 
