@@ -57,6 +57,39 @@ template <typename T>
 concept is_leaf = !is_recursive_group<std::remove_cvref_t<T>>
                   && !is_expandable_array<std::remove_cvref_t<T>>;
 
+template <std::size_t... Counts>
+struct cat_index
+{
+  static constexpr std::size_t N = (Counts + ... + 0);
+  static constexpr auto value = [] {
+    std::array<std::size_t, N> o{}, i{};
+    constexpr std::size_t c[] = {Counts..., 0};
+    std::size_t k = 0;
+    for(std::size_t t = 0; t < sizeof...(Counts); t++)
+      for(std::size_t j = 0; j < c[t]; j++)
+      {
+        o[k] = t;
+        i[k] = j;
+        k++;
+      }
+    return std::pair{o, i};
+  }();
+};
+
+template <typename... Tups>
+constexpr auto flat_cat(Tups... ts)
+{
+  using std::get;
+  using I = cat_index<std::tuple_size_v<Tups>...>;
+  using all_t = std::tuple<Tups...>;
+  all_t all{ts...};
+  return [&]<std::size_t... K>(std::index_sequence<K...>) {
+    return tpl::tuple<std::tuple_element_t<
+        I::value.second[K], std::tuple_element_t<I::value.first[K], all_t>>...>(
+        get<I::value.second[K]>(get<I::value.first[K]>(all))...);
+  }(std::make_index_sequence<I::N>{});
+}
+
 template <typename T>
 constexpr auto flat_tie(T& v);
 
@@ -67,7 +100,7 @@ constexpr auto tie_one(E& e)
   using S = std::remove_cvref_t<E>;
   if constexpr(is_expandable_array<S>)
     return [&]<std::size_t... J>(std::index_sequence<J...>) {
-      return tpl::tuple_cat(tie_one(e[J])...);
+      return flat_cat(tie_one(e[J])...);
     }(std::make_index_sequence<std::extent_v<S>>{});
   else if constexpr(is_recursive_group<S>)
     return flat_tie(e);
@@ -84,7 +117,7 @@ constexpr auto flat_tie(T& v)
     // All-leaf level: tie in one pack expansion (avoids wide O(N^2) tuple_cat).
     return tpl::tie(elts...);
   else
-    return tpl::tuple_cat(tie_one(elts)...);
+    return flat_cat(tie_one(elts)...);
 }
 
 // The flattened tuple of leaf references.
