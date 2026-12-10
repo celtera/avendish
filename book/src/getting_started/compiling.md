@@ -53,6 +53,7 @@ The APIs and SDK that you wish to create plug-ins / bindings for must also be av
   * Qt is installable easily through [aqtinstall](https://github.com/miurahr/aqtinstall).
 - VST3: needs the Steinberg VST3 SDK.
   * Pass `-DVST3_SDK_ROOT=/path/to/vst3/sdk` to CMake.
+  * On macOS, each plug-in is a `.vst3` bundle with `Info.plist` and `PkgInfo`, signed after each link. The signature is ad-hoc by default. Pass `-DAVND_VST3_CODESIGN_IDENTITY="Developer ID Application: ..."` to sign with a certificate (needed for notarization), or an empty value to skip signing.
 - By default, plug-ins compatible with most DAWs through an obsolete, Vintage, almost vestigial, API will be built. This does not require any specific dependency to be installed, on the other hand it only supports audio plug-ins.
 
 ## Building the template
