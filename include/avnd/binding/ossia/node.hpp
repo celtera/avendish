@@ -831,6 +831,13 @@ struct tick_info
 
   int64_t position_in_frames() const noexcept { return self.processed_frames(); }
 
+  int64_t host_time_ns() const noexcept
+  {
+    const int rate = st.sampleRate();
+    const auto first = tk.physical_start(st.modelToSamples());
+    return st.hostTime() + (rate > 0 ? int64_t(double(first) * 1e9 / rate) : 0);
+  }
+
   auto signature() const noexcept
   {
     struct sig
@@ -858,6 +865,7 @@ struct tick_info
   }
   double end_position_in_quarters() const noexcept { return tk.musical_end_position; }
   double bar_at_start() const noexcept { return tk.musical_start_last_bar; }
+  int64_t bar_index() const noexcept { return tk.musical_start_bar_index; }
   double bar_at_end() const noexcept { return tk.musical_end_last_bar; }
 };
 }
