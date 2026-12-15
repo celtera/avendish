@@ -54,6 +54,18 @@ from_chars(const char* first, const char* last, T& value) noexcept
     return {r.ptr, r.ec};
   }
   else
+#elif defined(_MSVC_STL_VERSION)
+  // Microsoft's STL writes infinity or zero even on result_out_of_range.
+  // Commit the parsed value only on success, as for fast_float above.
+  if constexpr(std::is_floating_point_v<T>)
+  {
+    T tmp{};
+    const auto r = std::from_chars(first, last, tmp);
+    if(r.ec == std::errc{})
+      value = tmp;
+    return r;
+  }
+  else
 #endif
     return std::from_chars(first, last, value);
 }
