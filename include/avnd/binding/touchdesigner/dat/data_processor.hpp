@@ -10,6 +10,7 @@
 #include <avnd/binding/touchdesigner/parameter_update.hpp>
 #include <avnd/binding/touchdesigner/info_output.hpp>
 #include <avnd/common/export.hpp>
+#include <avnd/common/parse_number.hpp>
 #include <avnd/concepts/tensor.hpp>
 #include <avnd/introspection/input.hpp>
 #include <avnd/introspection/output.hpp>
@@ -18,7 +19,6 @@
 #include <avnd/wrappers/controls_double.hpp>
 
 #include <charconv>
-#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -176,12 +176,10 @@ private:
     }
     else if constexpr(avnd::fp_ish<value_type>)
     {
-      // Apple's libc++ does not provide floating-point std::from_chars
-      char* end{};
-      if(double val = std::strtod(str, &end); end != str)
-        return val;
-      else
-        return 0.;
+      double val{};
+      if(str)
+        avnd::parse_number_prefix(str, val);
+      return val;
     }
     else if constexpr(avnd::bool_ish<value_type>)
     {
