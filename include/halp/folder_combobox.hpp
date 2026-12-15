@@ -2,6 +2,7 @@
 
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
+#include <halp/from_chars.hpp>
 #include <halp/polyfill.hpp>
 #include <halp/safe_math.hpp>
 #include <halp/static_string.hpp>
@@ -12,14 +13,6 @@
 #include <string>
 #include <string_view>
 
-// The floating-point std::from_chars is missing from some standard libraries
-// (older Apple deployment targets, FreeBSD's libc++)
-#if defined(__cpp_lib_to_chars)
-#include <charconv>
-#else
-#include <boost/lexical_cast/try_lexical_convert.hpp>
-#endif
-
 namespace halp
 {
 //! A folder combobox's value as an index, when it is a number: one that is
@@ -27,17 +20,13 @@ namespace halp
 //! infinite): the largest int.
 [[nodiscard]] inline std::optional<int> folder_index(std::string_view value) noexcept
 {
+  if(value.empty())
+    return std::nullopt;
   double d{};
-#if defined(__cpp_lib_to_chars)
   const auto end = value.data() + value.size();
-  const auto [ptr, ec] = std::from_chars(value.data(), end, d);
+  const auto [ptr, ec] = halp::from_chars(value.data(), end, d);
   if(ec != std::errc{} || ptr != end)
     return std::nullopt;
-#else
-  // lexical_cast also takes a leading '+', which from_chars does not
-  if(value.starts_with('+') || !boost::conversion::try_lexical_convert(value, d))
-    return std::nullopt;
-#endif
   if(safe_isnan(d) || d < 0.)
     return std::nullopt;
   return d < double(std::numeric_limits<int>::max()) ? int(d)

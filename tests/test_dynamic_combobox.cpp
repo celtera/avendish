@@ -11,6 +11,7 @@
 #include <halp/dynamic_combobox.hpp>
 #include <halp/folder_combobox.hpp>
 
+#include <limits>
 #include <string>
 #include <type_traits>
 #include <vector>
@@ -69,6 +70,14 @@ static_assert(folder_default::extensions() == std::string_view{""});
 
 int main()
 {
+  if(halp::folder_index("inf") != std::numeric_limits<int>::max())
+    return 1;
+  if(halp::folder_index("2.5e1") != 25 || halp::folder_index("3.5") != 3)
+    return 1;
+  for(auto s : {"", "kick.wav", "+1", "-1", " 1", "1,5", "3.wav", "nan", "1e-999"})
+    if(halp::folder_index(s))
+      return 1;
+
   // Assigning through the port's conversion operators is how objects use them.
   dyn d;
   d = 3;

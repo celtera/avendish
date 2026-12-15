@@ -5,12 +5,8 @@
 #include <avnd/common/concepts_polyfill.hpp>
 #include <avnd/common/enum_reflection.hpp>
 #include <avnd/common/for_nth.hpp>
+#include <avnd/common/parse_number.hpp>
 
-#if !defined(__cpp_lib_to_chars)
-#include <boost/lexical_cast.hpp>
-#else
-#include <charconv>
-#endif
 #include <ext.h>
 
 #include <string>
@@ -89,24 +85,7 @@ struct from_atom
       {
         auto sym = atom_getsym(&av);
         if(sym && sym->s_name)
-        {
-          double vv{};
-          #if defined(__cpp_lib_to_chars)
-          auto [_, ec] = std::from_chars(sym->s_name, sym->s_name + strlen(sym->s_name), vv);
-          if(ec == std::errc{})
-          {
-            v = vv;
-            return true;
-          }
-          #else
-          std::string_view str{sym->s_name, strlen(sym->s_name)};
-          if(boost::conversion::try_lexical_convert(str, vv))
-          {
-            v = vv;
-            return true;
-          }
-          #endif
-        }
+          return avnd::parse_number_prefix(sym->s_name, v);
         return false;
       }
     }
