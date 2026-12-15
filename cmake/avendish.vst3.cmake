@@ -40,6 +40,11 @@ if(NOT VST3_SDK_ROOT)
   return()
 endif()
 
+if(APPLE)
+  set(AVND_VST3_CODESIGN_IDENTITY "-" CACHE STRING
+    "Identity that signs macOS VST3 bundles after each link (- for an ad-hoc signature, empty to skip signing)")
+endif()
+
 if(WIN32)
   # Needed because on windows we need admin permissions which does not work on CI
   # (see smtg_create_directory_as_admin_win)
@@ -135,25 +140,80 @@ function(avnd_make_vst3)
     endif()
   endif()
 
-  set(_avnd_vst3_outdir "vst3/${AVND_C_NAME}.vst3/Contents/${_avnd_vst3_archdir}")
-
-  set_target_properties(
-    ${AVND_FX_TARGET}
-    PROPERTIES
-      OUTPUT_NAME "${AVND_C_NAME}"
-      LIBRARY_OUTPUT_DIRECTORY "${_avnd_vst3_outdir}"
-      RUNTIME_OUTPUT_DIRECTORY "${_avnd_vst3_outdir}"
-      ARCHIVE_OUTPUT_DIRECTORY "${_avnd_vst3_outdir}"
-  )
-
   # VST3 spec wants <name>.so on Linux (no lib prefix), <name>.vst3 on Windows,
   # and a plain <name> binary inside MacOS/ on macOS.
   if(APPLE)
-    set_target_properties(${AVND_FX_TARGET} PROPERTIES PREFIX "" SUFFIX "")
-  elseif(WIN32)
-    set_target_properties(${AVND_FX_TARGET} PROPERTIES PREFIX "" SUFFIX ".vst3")
+    # macOS: produce the bundle <C_NAME>.vst3/Contents/MacOS/<C_NAME>, with
+    # Contents/Info.plist written by CMake from the template at generate time
+    # (hosts and Gatekeeper reject a bundle without it). To change the bundle
+    # identifier or version, set MACOSX_BUNDLE_GUI_IDENTIFIER,
+    # MACOSX_BUNDLE_BUNDLE_VERSION or MACOSX_BUNDLE_SHORT_VERSION_STRING on
+    # the <target>_vst3 target.
+    set_target_properties(
+      ${AVND_FX_TARGET}
+      PROPERTIES
+        OUTPUT_NAME "${AVND_C_NAME}"
+        PREFIX ""
+        SUFFIX ""
+        BUNDLE TRUE
+        BUNDLE_EXTENSION "vst3"
+        MACOSX_BUNDLE_INFO_PLIST "${AVND_SOURCE_DIR}/include/avnd/binding/vst3/Info.plist.in"
+        MACOSX_BUNDLE_BUNDLE_NAME "${AVND_C_NAME}"
+        MACOSX_BUNDLE_GUI_IDENTIFIER "ossia.${AVND_C_NAME}.vst3"
+        MACOSX_BUNDLE_BUNDLE_VERSION "1.0"
+        MACOSX_BUNDLE_SHORT_VERSION_STRING "1.0"
+        XCODE_ATTRIBUTE_MACH_O_TYPE mh_bundle
+        LIBRARY_OUTPUT_DIRECTORY vst3
+        RUNTIME_OUTPUT_DIRECTORY vst3
+        ARCHIVE_OUTPUT_DIRECTORY vst3
+    )
+
+    # Add Contents/PkgInfo, then sign the whole bundle. On Apple silicon the
+    # linker signs the binary alone, and this signature also covers
+    # Info.plist and PkgInfo.
+    add_custom_command(
+      TARGET ${AVND_FX_TARGET} POST_BUILD
+      COMMAND "${CMAKE_COMMAND}" -E copy
+              "${AVND_SOURCE_DIR}/include/avnd/binding/vst3/PkgInfo"
+              "$<TARGET_BUNDLE_CONTENT_DIR:${AVND_FX_TARGET}>/PkgInfo"
+      VERBATIM
+    )
+    if(AVND_VST3_CODESIGN_IDENTITY)
+      set(_avnd_vst3_codesign_flags --force --sign "${AVND_VST3_CODESIGN_IDENTITY}")
+      if(NOT AVND_VST3_CODESIGN_IDENTITY STREQUAL "-")
+        # A certificate signature is meant for notarization, which needs the
+        # hardened runtime and a secure timestamp.
+        list(APPEND _avnd_vst3_codesign_flags --options runtime --timestamp)
+      endif()
+      add_custom_command(
+        TARGET ${AVND_FX_TARGET} POST_BUILD
+        COMMAND codesign ${_avnd_vst3_codesign_flags}
+                "$<TARGET_BUNDLE_DIR:${AVND_FX_TARGET}>"
+        VERBATIM
+      )
+    endif()
   else()
-    set_target_properties(${AVND_FX_TARGET} PROPERTIES PREFIX "" SUFFIX ".so")
+    set(_avnd_vst3_outdir "vst3/${AVND_C_NAME}.vst3/Contents/${_avnd_vst3_archdir}")
+    if(WIN32)
+      set(_avnd_vst3_suffix ".vst3")
+    else()
+      set(_avnd_vst3_suffix ".so")
+    endif()
+
+    # The MSVC linker writes the import library (.lib) and the exports file
+    # (.exp) into ARCHIVE_OUTPUT_DIRECTORY. Hosts do not use them, so keep
+    # them out of the bundle.
+    set_target_properties(
+      ${AVND_FX_TARGET}
+      PROPERTIES
+        OUTPUT_NAME "${AVND_C_NAME}"
+        PREFIX ""
+        SUFFIX "${_avnd_vst3_suffix}"
+        LIBRARY_OUTPUT_DIRECTORY "${_avnd_vst3_outdir}"
+        RUNTIME_OUTPUT_DIRECTORY "${_avnd_vst3_outdir}"
+        ARCHIVE_OUTPUT_DIRECTORY vst3_implib
+        VS_GLOBAL_IgnoreImportLibrary true
+    )
   endif()
 
   target_link_libraries(
