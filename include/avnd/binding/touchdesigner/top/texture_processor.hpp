@@ -17,6 +17,8 @@
 
 #include <TOP_CPlusPlusBase.h>
 
+#include <algorithm>
+#include <cstring>
 #include <vector>
 
 namespace touchdesigner::TOP
@@ -44,6 +46,9 @@ struct texture_processor : public TD::TOP_CPlusPlusBase
   // Per-input owned storage, used only when a downloaded texture must be
   // repacked (e.g. RGBA8 -> RGB8) instead of pointed at zero-copy.
   std::vector<std::vector<unsigned char>> matrix_input_scratch;
+
+  // Per-input storage for an input stretched to the size its port requests.
+  std::vector<std::vector<unsigned char>> matrix_input_resized;
 
   explicit texture_processor(const TD::OP_NodeInfo* info, TD::TOP_Context* ctx)
       : context{ctx}
@@ -246,7 +251,75 @@ private:
         tex.bytes = reinterpret_cast<decltype(tex.bytes)>(download_result->getData());
         download_results.push_back(std::move(download_result));
       }
+
+      // A fixed-size input (halp::fixed_texture_input) gets its texture at the size it
+      // asks for: ossia score renders the upstream into a texture of that size, and
+      // plug-ins rely on it (the ONNX models check for their exact input resolution
+      // and do nothing otherwise). TD hands over the upstream's own size, so stretch
+      // it here, as score does.
+      if constexpr(requires { field.request_width; field.request_height; })
+      {
+        const int rw = field.request_width;
+        const int rh = field.request_height;
+        if(rw > 1 && rh > 1 && (tex.width != rw || tex.height != rh))
+        {
+          using PF = TD::OP_PixelFormat;
+          const bool eight_bit = fmt.format == PF::RGBA8Fixed || fmt.format == PF::BGRA8Fixed
+                                 || fmt.format == PF::Mono8Fixed || fmt.format == PF::RG8Fixed;
+          resize_input(tex, fmt.src_bytes_per_pixel, eight_bit, rw, rh, input_index);
+        }
+      }
     }
+  }
+
+  // Bilinear stretch of an 8-bit-per-channel texture (nearest for other channel
+  // types) into per-input storage.
+  template <typename Tex>
+  void resize_input(Tex& tex, int bpp, bool eight_bit, int rw, int rh, int input_index)
+  {
+    if(bpp <= 0 || !tex.bytes || tex.width <= 0 || tex.height <= 0)
+      return;
+    if(matrix_input_resized.size() < matrix_input_scratch.size())
+      matrix_input_resized.resize(matrix_input_scratch.size());
+    auto& dst = matrix_input_resized[input_index];
+    dst.resize(static_cast<std::size_t>(rw) * rh * bpp);
+
+    const auto* src = reinterpret_cast<const unsigned char*>(tex.bytes);
+    const int sw = tex.width, sh = tex.height;
+    for(int y = 0; y < rh; ++y)
+    {
+      const float fy = std::max(0.f, (y + 0.5f) * sh / rh - 0.5f);
+      const int y0 = std::min(static_cast<int>(fy), sh - 1);
+      const int y1 = std::min(y0 + 1, sh - 1);
+      const float wy = fy - y0;
+      for(int x = 0; x < rw; ++x)
+      {
+        const float fx = std::max(0.f, (x + 0.5f) * sw / rw - 0.5f);
+        const int x0 = std::min(static_cast<int>(fx), sw - 1);
+        const int x1 = std::min(x0 + 1, sw - 1);
+        const float wx = fx - x0;
+        unsigned char* out = dst.data() + (static_cast<std::size_t>(y) * rw + x) * bpp;
+        if(!eight_bit)
+        {
+          const int nx = wx < 0.5f ? x0 : x1, ny = wy < 0.5f ? y0 : y1;
+          std::memcpy(out, src + (static_cast<std::size_t>(ny) * sw + nx) * bpp, bpp);
+          continue;
+        }
+        const unsigned char* p00 = src + (static_cast<std::size_t>(y0) * sw + x0) * bpp;
+        const unsigned char* p01 = src + (static_cast<std::size_t>(y0) * sw + x1) * bpp;
+        const unsigned char* p10 = src + (static_cast<std::size_t>(y1) * sw + x0) * bpp;
+        const unsigned char* p11 = src + (static_cast<std::size_t>(y1) * sw + x1) * bpp;
+        for(int c = 0; c < bpp; ++c)
+        {
+          const float top = p00[c] + (p01[c] - p00[c]) * wx;
+          const float bot = p10[c] + (p11[c] - p10[c]) * wx;
+          out[c] = static_cast<unsigned char>(top + (bot - top) * wy + 0.5f);
+        }
+      }
+    }
+    tex.bytes = reinterpret_cast<decltype(tex.bytes)>(dst.data());
+    tex.width = rw;
+    tex.height = rh;
   }
 
   // Upload texture from Avendish to TD
