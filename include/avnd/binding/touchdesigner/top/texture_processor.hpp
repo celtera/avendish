@@ -17,9 +17,11 @@
 
 #include <TOP_CPlusPlusBase.h>
 
+#include <boost/container/vector.hpp>
+
 #include <algorithm>
+#include <cstdint>
 #include <cstring>
-#include <vector>
 
 namespace touchdesigner::TOP
 {
@@ -41,14 +43,35 @@ struct texture_processor : public TD::TOP_CPlusPlusBase
 
   // Hold the downloaded textures alive until after the processor has run: the
   // OP_SmartRef owns the pixel buffer the avnd texture ports point into.
-  std::vector<TD::OP_SmartRef<TD::OP_TOPDownloadResult>> download_results;
+  boost::container::vector<TD::OP_SmartRef<TD::OP_TOPDownloadResult>> download_results;
+
+  // Pixel storage is always fully overwritten, so it is resized with
+  // boost::container::default_init: no zero-fill pass over memory we are about to write.
+  using byte_buffer = boost::container::vector<unsigned char>;
 
   // Per-input owned storage, used only when a downloaded texture must be
   // repacked (e.g. RGBA8 -> RGB8) instead of pointed at zero-copy.
-  std::vector<std::vector<unsigned char>> matrix_input_scratch;
+  boost::container::vector<byte_buffer> matrix_input_scratch;
 
   // Per-input storage for an input stretched to the size its port requests.
-  std::vector<std::vector<unsigned char>> matrix_input_resized;
+  boost::container::vector<byte_buffer> matrix_input_resized;
+
+  // Per-input resampling tables, rebuilt only when a size or a format changes.
+  struct resize_plan
+  {
+    int sw{}, sh{}, dw{}, dh{}, bpp{};
+    bool nearest{};
+    // Per output column: byte offset in a source row of the two taps, and the
+    // weight of the second one (0..256).
+    boost::container::vector<uint32_t> x0, x1;
+    boost::container::vector<uint16_t> wx;
+    // Per output row: the two source rows and the weight of the second one.
+    boost::container::vector<uint32_t> y0, y1;
+    boost::container::vector<uint16_t> wy;
+    // One vertically interpolated source row, 8.8 fixed point.
+    boost::container::vector<uint16_t> row;
+  };
+  boost::container::vector<resize_plan> resize_plans;
 
   explicit texture_processor(const TD::OP_NodeInfo* info, TD::TOP_Context* ctx)
       : context{ctx}
@@ -203,9 +226,12 @@ private:
       tex.height = download_result->textureDesc.height;
       tex.bytes = reinterpret_cast<decltype(tex.bytes)>(download_result->getData());
       tex.changed = true;
-      map_pixel_format(download_result->textureDesc.pixelFormat, tex);
+      const TD::OP_PixelFormat downloaded = download_result->textureDesc.pixelFormat;
+      map_pixel_format(downloaded, tex);
 
       download_results.push_back(std::move(download_result));
+
+      resize_to_request(field, tex, pixel_layout(downloaded), input_index);
     }
     else
     {
@@ -229,6 +255,12 @@ private:
       tex.height = download_result->textureDesc.height;
       tex.changed = true;
 
+      // What the bytes handed to the plug-in actually are: the upstream's own
+      // format when the port's has no TD equivalent, 3-byte RGB once repacked.
+      td_pixel_layout layout = pixel_layout(download_result->textureDesc.pixelFormat);
+      if(fmt.expand_rgb_to_rgba)
+        layout = {3, true};
+
       if(fmt.expand_rgb_to_rgba)
       {
         // TD has no 3-byte pixel format, so we requested RGBA8 and now pack it
@@ -236,7 +268,7 @@ private:
         const uint64_t num_pixels = static_cast<uint64_t>(tex.width) * tex.height;
         const auto* src = static_cast<const unsigned char*>(download_result->getData());
         auto& scratch = matrix_input_scratch[input_index];
-        scratch.resize(num_pixels * 3);
+        scratch.resize(num_pixels * 3, boost::container::default_init);
         for(uint64_t i = 0; i < num_pixels; ++i)
         {
           scratch[i * 3 + 0] = src[i * 4 + 0];
@@ -252,69 +284,209 @@ private:
         download_results.push_back(std::move(download_result));
       }
 
-      // A fixed-size input (halp::fixed_texture_input) gets its texture at the size it
-      // asks for: ossia score renders the upstream into a texture of that size, and
-      // plug-ins rely on it (the ONNX models check for their exact input resolution
-      // and do nothing otherwise). TD hands over the upstream's own size, so stretch
-      // it here, as score does.
-      if constexpr(requires { field.request_width; field.request_height; })
+      resize_to_request(field, tex, layout, input_index);
+    }
+  }
+
+  // How the bytes of a downloaded TD pixel format are laid out, for resizing.
+  struct td_pixel_layout
+  {
+    int bytes_per_pixel{0};
+    // 8 bits per channel, 1 to 4 channels: filtered bilinearly. Anything else
+    // (16-bit, float, packed 10/11-bit) is resized with nearest-neighbour.
+    bool eight_bit{false};
+  };
+
+  static td_pixel_layout pixel_layout(TD::OP_PixelFormat f) noexcept
+  {
+    using PF = TD::OP_PixelFormat;
+    switch(f)
+    {
+      case PF::BGRA8Fixed:
+      case PF::RGBA8Fixed:
+        return {4, true};
+      case PF::Mono8Fixed:
+      case PF::A8Fixed:
+        return {1, true};
+      case PF::RG8Fixed:
+      case PF::MonoA8Fixed:
+        return {2, true};
+      case PF::Mono16Fixed:
+      case PF::Mono16Float:
+      case PF::A16Fixed:
+      case PF::A16Float:
+        return {2, false};
+      case PF::RG16Fixed:
+      case PF::RG16Float:
+      case PF::MonoA16Fixed:
+      case PF::MonoA16Float:
+      case PF::Mono32Float:
+      case PF::A32Float:
+      case PF::RGB10A2Fixed:
+      case PF::RGB11Float:
+        return {4, false};
+      case PF::RGBA16Fixed:
+      case PF::RGBA16Float:
+      case PF::RG32Float:
+      case PF::MonoA32Float:
+        return {8, false};
+      case PF::RGBA32Float:
+        return {16, false};
+      default:
+        return {};
+    }
+  }
+
+  // A fixed-size input (halp::fixed_texture_input) gets its texture at the size it
+  // asks for: ossia score renders the upstream into a texture of that size, and
+  // plug-ins rely on it (the ONNX models check for their exact input resolution
+  // and do nothing otherwise). TD hands over the upstream's own size, so stretch
+  // it here, as score does.
+  template <typename Field, typename Tex>
+  void resize_to_request(Field& field, Tex& tex, td_pixel_layout layout, int input_index)
+  {
+    if constexpr(requires { field.request_width; field.request_height; })
+    {
+      const int rw = field.request_width;
+      const int rh = field.request_height;
+      if(rw > 1 && rh > 1 && (tex.width != rw || tex.height != rh))
+        resize_input(tex, layout.bytes_per_pixel, layout.eight_bit, rw, rh, input_index);
+    }
+  }
+
+  // Sample positions at pixel centres, clamped at the edges. Weights are 8-bit
+  // fixed point; with `nearest` they are 0 or 256 (ties go to the first tap).
+  static void build_axis(
+      int s, int d, uint32_t stride, bool nearest, boost::container::vector<uint32_t>& i0,
+      boost::container::vector<uint32_t>& i1, boost::container::vector<uint16_t>& w)
+  {
+    i0.resize(d, boost::container::default_init);
+    i1.resize(d, boost::container::default_init);
+    w.resize(d, boost::container::default_init);
+    for(int i = 0; i < d; ++i)
+    {
+      const float f = std::max(0.f, (i + 0.5f) * s / d - 0.5f);
+      const int a = std::min(static_cast<int>(f), s - 1);
+      const int b = std::min(a + 1, s - 1);
+      const float t = f - a;
+      const int wi = nearest ? (t < 0.5f ? 0 : 256) : static_cast<int>(t * 256.f + 0.5f);
+      i0[i] = static_cast<uint32_t>(a) * stride;
+      i1[i] = static_cast<uint32_t>(b) * stride;
+      w[i] = static_cast<uint16_t>(a == b ? 0 : std::min(wi, 256));
+    }
+  }
+
+  // Vertical lerp of two 8-bit rows into a 16-bit row, in fixed-size blocks
+  // through a local array: `unsigned char` may alias anything, and this shape is
+  // what GCC -O2, Clang and MSVC vectorise without restrict or a run-time alias check.
+  static void lerp_rows(
+      const uint8_t* r0, const uint8_t* r1, uint16_t a, uint16_t b, uint16_t* row,
+      std::size_t n) noexcept
+  {
+    constexpr std::size_t B = 32;
+    std::size_t i = 0;
+    for(; i + B <= n; i += B)
+    {
+      uint16_t t[B];
+      for(std::size_t j = 0; j < B; ++j)
+        t[j] = static_cast<uint16_t>(r0[i + j] * a + r1[i + j] * b); // <= 255 * 256
+      std::memcpy(row + i, t, sizeof(t));
+    }
+    for(; i < n; ++i)
+      row[i] = static_cast<uint16_t>(r0[i] * a + r1[i] * b);
+  }
+
+  // Separable bilinear filter: each output row interpolates two source rows once,
+  // then every output pixel interpolates two taps of that row.
+  template <int C>
+  static void bilinear_u8(resize_plan& p, const uint8_t* src, uint8_t* dst) noexcept
+  {
+    const std::size_t n = static_cast<std::size_t>(p.sw) * C;
+    uint16_t* row = p.row.data();
+    for(int y = 0; y < p.dh; ++y)
+    {
+      const uint16_t b = p.wy[y];
+      const uint16_t a = static_cast<uint16_t>(256 - b);
+      lerp_rows(src + p.y0[y] * n, src + p.y1[y] * n, a, b, row, n);
+      uint8_t* out = dst + static_cast<std::size_t>(y) * p.dw * C;
+      for(int x = 0; x < p.dw; ++x)
       {
-        const int rw = field.request_width;
-        const int rh = field.request_height;
-        if(rw > 1 && rh > 1 && (tex.width != rw || tex.height != rh))
-        {
-          using PF = TD::OP_PixelFormat;
-          const bool eight_bit = fmt.format == PF::RGBA8Fixed || fmt.format == PF::BGRA8Fixed
-                                 || fmt.format == PF::Mono8Fixed || fmt.format == PF::RG8Fixed;
-          resize_input(tex, fmt.src_bytes_per_pixel, eight_bit, rw, rh, input_index);
-        }
+        const uint16_t* q0 = row + p.x0[x];
+        const uint16_t* q1 = row + p.x1[x];
+        const uint32_t wb = p.wx[x], wa = 256 - wb;
+        for(int c = 0; c < C; ++c)
+          out[x * C + c] = static_cast<uint8_t>((q0[c] * wa + q1[c] * wb + (1u << 15)) >> 16);
       }
     }
   }
 
-  // Bilinear stretch of an 8-bit-per-channel texture (nearest for other channel
-  // types) into per-input storage.
+  // Nearest-neighbour copy of whole pixels; B is the pixel size, 0 for p.bpp at run time.
+  template <int B>
+  static void nearest_px(const resize_plan& p, const uint8_t* src, uint8_t* dst) noexcept
+  {
+    const std::size_t bpp = B ? B : p.bpp;
+    for(int y = 0; y < p.dh; ++y)
+    {
+      const uint8_t* r
+          = src + static_cast<std::size_t>(p.wy[y] < 128 ? p.y0[y] : p.y1[y]) * p.sw * bpp;
+      uint8_t* out = dst + static_cast<std::size_t>(y) * p.dw * bpp;
+      for(int x = 0; x < p.dw; ++x)
+        std::memcpy(out + x * bpp, r + (p.wx[x] < 128 ? p.x0[x] : p.x1[x]), bpp);
+    }
+  }
+
+  // Stretch an input to the requested size into per-input storage.
   template <typename Tex>
   void resize_input(Tex& tex, int bpp, bool eight_bit, int rw, int rh, int input_index)
   {
     if(bpp <= 0 || !tex.bytes || tex.width <= 0 || tex.height <= 0)
       return;
-    if(matrix_input_resized.size() < matrix_input_scratch.size())
-      matrix_input_resized.resize(matrix_input_scratch.size());
-    auto& dst = matrix_input_resized[input_index];
-    dst.resize(static_cast<std::size_t>(rw) * rh * bpp);
+    const auto idx = static_cast<std::size_t>(input_index);
+    if(matrix_input_resized.size() <= idx)
+      matrix_input_resized.resize(idx + 1);
+    if(resize_plans.size() <= idx)
+      resize_plans.resize(idx + 1);
 
-    const auto* src = reinterpret_cast<const unsigned char*>(tex.bytes);
-    const int sw = tex.width, sh = tex.height;
-    for(int y = 0; y < rh; ++y)
+    const bool nearest = !eight_bit || bpp > 4;
+    auto& p = resize_plans[idx];
+    if(p.sw != tex.width || p.sh != tex.height || p.dw != rw || p.dh != rh || p.bpp != bpp
+       || p.nearest != nearest)
     {
-      const float fy = std::max(0.f, (y + 0.5f) * sh / rh - 0.5f);
-      const int y0 = std::min(static_cast<int>(fy), sh - 1);
-      const int y1 = std::min(y0 + 1, sh - 1);
-      const float wy = fy - y0;
-      for(int x = 0; x < rw; ++x)
+      p.sw = tex.width;
+      p.sh = tex.height;
+      p.dw = rw;
+      p.dh = rh;
+      p.bpp = bpp;
+      p.nearest = nearest;
+      build_axis(p.sw, rw, static_cast<uint32_t>(bpp), nearest, p.x0, p.x1, p.wx);
+      build_axis(p.sh, rh, 1, nearest, p.y0, p.y1, p.wy);
+      p.row.resize(
+          nearest ? 0 : static_cast<std::size_t>(p.sw) * bpp, boost::container::default_init);
+    }
+
+    auto& dst = matrix_input_resized[idx];
+    dst.resize(static_cast<std::size_t>(rw) * rh * bpp, boost::container::default_init);
+    const auto* src = reinterpret_cast<const uint8_t*>(tex.bytes);
+    uint8_t* out = dst.data();
+    if(!nearest)
+    {
+      switch(bpp)
       {
-        const float fx = std::max(0.f, (x + 0.5f) * sw / rw - 0.5f);
-        const int x0 = std::min(static_cast<int>(fx), sw - 1);
-        const int x1 = std::min(x0 + 1, sw - 1);
-        const float wx = fx - x0;
-        unsigned char* out = dst.data() + (static_cast<std::size_t>(y) * rw + x) * bpp;
-        if(!eight_bit)
-        {
-          const int nx = wx < 0.5f ? x0 : x1, ny = wy < 0.5f ? y0 : y1;
-          std::memcpy(out, src + (static_cast<std::size_t>(ny) * sw + nx) * bpp, bpp);
-          continue;
-        }
-        const unsigned char* p00 = src + (static_cast<std::size_t>(y0) * sw + x0) * bpp;
-        const unsigned char* p01 = src + (static_cast<std::size_t>(y0) * sw + x1) * bpp;
-        const unsigned char* p10 = src + (static_cast<std::size_t>(y1) * sw + x0) * bpp;
-        const unsigned char* p11 = src + (static_cast<std::size_t>(y1) * sw + x1) * bpp;
-        for(int c = 0; c < bpp; ++c)
-        {
-          const float top = p00[c] + (p01[c] - p00[c]) * wx;
-          const float bot = p10[c] + (p11[c] - p10[c]) * wx;
-          out[c] = static_cast<unsigned char>(top + (bot - top) * wy + 0.5f);
-        }
+        case 1: bilinear_u8<1>(p, src, out); break;
+        case 2: bilinear_u8<2>(p, src, out); break;
+        case 3: bilinear_u8<3>(p, src, out); break;
+        default: bilinear_u8<4>(p, src, out); break;
+      }
+    }
+    else
+    {
+      switch(bpp)
+      {
+        case 2: nearest_px<2>(p, src, out); break;
+        case 4: nearest_px<4>(p, src, out); break;
+        case 8: nearest_px<8>(p, src, out); break;
+        case 16: nearest_px<16>(p, src, out); break;
+        default: nearest_px<0>(p, src, out); break;
       }
     }
     tex.bytes = reinterpret_cast<decltype(tex.bytes)>(dst.data());
