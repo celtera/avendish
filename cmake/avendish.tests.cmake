@@ -42,6 +42,7 @@ if(BUILD_TESTING)
   avnd_add_static_test(test_function_reflection tests/tests_function_reflection.cpp)
   avnd_add_static_test(test_audioprocessor tests/test_audioprocessor.cpp)
   avnd_add_static_test(test_index_in_struct tests/test_index_in_struct.cpp)
+  avnd_add_static_test(test_bypass tests/test_bypass.cpp)
 
   avnd_add_executable_test(test_introspection_many tests/test_introspection_many.cpp)
   avnd_add_executable_test(test_reflection tests/test_reflection.cpp)

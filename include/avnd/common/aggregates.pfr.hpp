@@ -113,7 +113,7 @@ struct fake_object_wrapper { T const value; };
 // definition instead. The object is never read, only its members' addresses are taken to
 // compute member indices at compile time, so value-initialization is enough.
 template <class T>
-inline const fake_object_wrapper<T> fake_object_for_indices{};
+inline const fake_object_wrapper<T> fake_object_for_indices{T{}};
 #else
 // Clang/GCC fold the address arithmetic down to integer indices at compile time and never
 // ODR-use the variable, so it is intentionally left undefined (cf. the
