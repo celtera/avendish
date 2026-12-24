@@ -20,6 +20,9 @@ namespace mtk
  * system common and real-time messages. A message missing data bytes, data
  * bytes with no status, and a system exclusive message with no end are
  * dropped; a list with a value outside 0 - 255 is dropped whole.
+ *
+ * When more lists come in one tick than can be kept, every note is ended before
+ * the latest list.
  */
 struct ArrayToMidi
 {
@@ -69,8 +72,27 @@ struct ArrayToMidi
 
   void operator()() noexcept
   {
-    for(const auto& v : inputs.bytes.values)
+    const auto& lists = inputs.bytes.values;
+    if(inputs.bytes.dropped > 0 && !lists.empty())
+    {
+      // The lists missing are those before the latest one: they may have had
+      // the end of a note
+      for(const auto& v : lists.first(lists.size() - 1))
+        parse(v.value, v.frame);
+      all_notes_off(lists.back().frame);
+      parse(lists.back().value, lists.back().frame);
+      return;
+    }
+    for(const auto& v : lists)
       parse(v.value, v.frame);
+  }
+
+  void all_notes_off(int64_t frame)
+  {
+    // The pedals first, sustain and sostenuto: they would hold the notes
+    for(int channel = 0; channel < 16; channel++)
+      for(unsigned char controller : {64, 66, 123})
+        push({static_cast<unsigned char>(0xB0 | channel), controller, 0}, frame);
   }
 
   void parse(std::span<const int> list, int64_t frame)

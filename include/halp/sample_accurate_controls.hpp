@@ -41,11 +41,19 @@ struct timed_value
  * Unlike accurate<>, which keeps one value per frame, values sharing a frame
  * are all kept: use it when the number of messages matters, not only the
  * latest one.
+ *
+ * The room for them is fixed before processing starts, to at least two values
+ * per frame and 1024. When more arrive in one tick, the first ones and the very
+ * last one are kept, and `dropped` counts the others.
  */
 template <typename T>
 struct accurate_span : T
 {
   std::span<timed_value<std::decay_t<decltype(T::value)>>> values;
+
+  //! Messages of this tick that are missing from `values`. Optional: a port
+  //! without this member works the same way. Set by the ossia binding.
+  int dropped{};
 };
 
 }
