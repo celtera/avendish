@@ -9,6 +9,7 @@
 #include <avnd/introspection/port.hpp>
 #include <boost/mp11.hpp>
 
+#include <algorithm>
 #include <vector>
 
 namespace avnd
@@ -129,6 +130,19 @@ struct span_timed_param_output_storage<T>
 };
 
 /**
+ * How many timed values a span port can hold for one tick.
+ *
+ * Several messages can share a frame, and small buffers still get bursts, so
+ * this is more than one value per frame. It is reserved ahead of the ticks:
+ * bindings must not store more than the capacity of the buffer, as growing it
+ * would allocate on the audio thread.
+ */
+constexpr std::size_t span_timed_capacity(int buffer_size) noexcept
+{
+  return std::max<std::size_t>(1024, 2 * std::size_t(std::max(buffer_size, 0)));
+}
+
+/**
  * Used to store buffers for sample-accurate parameters.
  * These associate timestamps with value changes.
  */
@@ -183,8 +197,8 @@ struct control_storage
         // Get the matching buffer in our storage, a std::vector<timed_value>
         auto& buf = tpl::get<Idx>(this->span_timed_inputs);
 
-        // Allocate enough space for the new buffer size
-        buf.reserve(buffer_size);
+        // Allocate all the space the ticks can use
+        buf.reserve(span_timed_capacity(buffer_size));
 
         // Assign the pointer to the std::span<timed_value> values; member in the port
         port.values = {buf.data(), std::size_t(0)};

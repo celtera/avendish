@@ -24,6 +24,8 @@
 #include <ossia/network/base/parameter.hpp>
 #include <ossia/network/value/format_value.hpp>
 
+#include <algorithm>
+#include <cstdint>
 #include <vector>
 
 namespace oscr
@@ -276,16 +278,50 @@ struct process_before_run
     auto& buf = get<storage_index>(self.control_buffers.span_timed_inputs);
     using timed_type = typename std::decay_t<decltype(buf)>::value_type;
 
-    // clear_inputs empties the buffer after each tick. The capacity reserved
-    // in prepare covers one value per frame; denser input only allocates here.
-    for(auto& [val, ts] : port->get_data())
+    // Every instance of a polyphonic processor reads the same messages
+    buf.clear();
+
+    // The graph runs the node once per slice of the buffer with the same port
+    // data: a message outside of this slice is for another one. Only those
+    // stamped outside of the whole buffer have no slice; they go to its ends.
+    const int64_t last_frame
+        = std::max<int64_t>(self.tick_buffer_size, int64_t(start) + frames) - 1;
+
+    const auto add = [&](const ossia::value& val, int64_t t) {
+      auto& tv = buf.emplace_back(timed_type{.value = {}, .frame = int(t - start)});
+      update_value(self, impl, ctrl, val, tv.value, avnd::field_index<Idx>{});
+    };
+
+    int dropped = 0;
+    const ossia::value* latest{};
+    int64_t latest_frame{};
+    for(const auto& [val, ts] : port->get_data())
     {
-      if(ts >= start && ts < start + frames)
+      const int64_t t = std::clamp<int64_t>(ts, 0, std::max<int64_t>(last_frame, 0));
+      if(t < start || t >= int64_t(start) + frames)
+        continue;
+
+      // The capacity is reserved in prepare: never grow on the audio thread.
+      // Once it is full, the last place is for the latest message, the only
+      // one of the others to be converted.
+      if(buf.size() == buf.capacity())
       {
-        auto& tv = buf.emplace_back(timed_type{.value = {}, .frame = int(ts - start)});
-        update_value(self, impl, ctrl, val, tv.value, avnd::field_index<Idx>{});
+        dropped++;
+        latest = &val;
+        latest_frame = t;
+        continue;
       }
+      add(val, t);
     }
+
+    if(latest && !buf.empty())
+    {
+      buf.pop_back();
+      add(*latest, latest_frame);
+    }
+
+    if constexpr(requires { ctrl.dropped = dropped; })
+      ctrl.dropped = dropped;
     ctrl.values = {buf.data(), buf.size()};
   }
 
