@@ -316,6 +316,9 @@ struct tick_musical
   // Real time as reported by the soundcard or operating system
   double position_in_nanoseconds{};
 
+  // Host clock (steady_clock nanoseconds) at the first frame of this tick
+  int64_t host_time_ns{};
+
   // Quarter note of the first sample in the buffer
   quarter_note start_position_in_quarters{};
 
@@ -328,6 +331,9 @@ struct tick_musical
 
   // Position of the last bar relative to start in quarter notes
   quarter_note bar_at_start{};
+
+  // Bars before the one the tick starts in, from 0
+  int64_t bar_index{};
 
   // Position of the last bar relative to end in quarter notes
   quarter_note bar_at_end{};

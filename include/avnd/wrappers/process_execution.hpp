@@ -98,12 +98,14 @@ auto current_tick(avnd::effect_container<T>& implementation, const Tick& tick_da
     if_possible(t.position_in_frames = tick_data.position_in_frames());
     if_possible(t.position_in_seconds = tick_data.position_in_seconds());
     if_possible(t.position_in_nanoseconds = tick_data.position_in_nanoseconds());
+    if_possible(t.host_time_ns = tick_data.host_time_ns());
     if_possible(t.last_signature_change = tick_data.last_signature_change());
     if_possible(t.start_position_in_quarters = tick_data.start_position_in_quarters());
     if_possible(t.end_position_in_quarters = tick_data.end_position_in_quarters());
 
     // Position of the last bar relative to start in quarter notes
     if_possible(t.bar_at_start = tick_data.bar_at_start());
+    if_possible(t.bar_index = tick_data.bar_index());
 
     // Position of the last bar relative to end in quarter notes
     if_possible(t.bar_at_end = tick_data.bar_at_end());
@@ -140,12 +142,14 @@ auto current_tick(avnd::effect_container<T>& implementation, const Tick& tick_da
     if_possible(t.position_in_frames = tick_data.position_in_frames);
     if_possible(t.position_in_seconds = tick_data.position_in_seconds);
     if_possible(t.position_in_nanoseconds = tick_data.position_in_nanoseconds);
+    if_possible(t.host_time_ns = tick_data.host_time_ns);
     if_possible(t.last_signature_change = tick_data.last_signature_change);
     if_possible(t.start_position_in_quarters = tick_data.start_position_in_quarters);
     if_possible(t.end_position_in_quarters = tick_data.end_position_in_quarters);
 
     // Position of the last bar relative to start in quarter notes
     if_possible(t.bar_at_start = tick_data.bar_at_start);
+    if_possible(t.bar_index = tick_data.bar_index);
 
     // Position of the last bar relative to end in quarter notes
     if_possible(t.bar_at_end = tick_data.bar_at_end);
