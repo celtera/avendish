@@ -17,12 +17,16 @@ struct Modulator
   halp_meta(author, "ossia score")
   halp_meta(
       description,
-      "Internal or external stereo ring modulation with envelope-controlled frequency")
+      "Internal or external ring modulation with envelope-controlled frequency")
   halp_meta(uuid, "c95b3854-bce4-4386-827f-ce3afef6f115")
 
+  enum
+  {
+    mono_sidechain
+  };
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::log_hslider_f32<"Frequency", halp::range{0.01, 20000., 100.}> frequency;
     halp::hslider_f32<"Depth", halp::range{0., 1., 1.}> depth;
@@ -35,7 +39,7 @@ struct Modulator
     rhythm::Trigger trigger;
     rhythm::TriggerGrid<8> quantize;
     rhythm::Fade fade;
-    halp::dynamic_audio_bus<"Carrier", double> carrier;
+    halp::audio_channel<"Carrier", double> carrier{};
     struct
     {
       halp__enum("Source", Hz, Hz, Note, Sync, External)
@@ -59,7 +63,7 @@ struct Modulator
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Phase", float> phase;
     halp::val_port<"Envelope", float> envelope;
   } outputs;
@@ -179,8 +183,10 @@ struct Modulator
       halp::control<&ins::fade> fade;
     } row4;
   };
-  void prepare(halp::setup setup) noexcept
+  bool alternate{};
+  void prepare(rhythm::ChannelSetup setup) noexcept
   {
+    alternate = setup.subinstance % 2;
     rate = setup.rate;
     preview_in = 0;
     signal = false;
@@ -225,12 +231,8 @@ struct Modulator
     if(inputs.source.value == inputs.source.Sync)
       base = rate / rhythm::frames(inputs.period, rate);
     const double glide = coefficient(inputs.glide);
-    playback.render(
-        inputs, outputs, t, [this] { reset(); }, [&](int i, int channels, auto emit) {
-      // A linked detector keeps both carriers at the same frequency.
-      double peak = 0.;
-      for(int c = 0; c < channels; ++c)
-        peak = std::max(peak, std::abs(inputs.audio[c][i]));
+    playback.render(inputs, outputs, t, [this] { reset(); }, [&](int i, auto emit) {
+      const double peak = std::abs(inputs.audio[i]);
       if(halp::safe_isfinite(peak))
         envelope += (peak - envelope) * (peak > envelope ? attack : release);
       if(hz < 0.)
@@ -255,24 +257,15 @@ struct Modulator
         }
         return 0.;
       };
-      const double left = oscillator(phase);
-      const double right = offset == 0. ? left : oscillator(phase + offset);
       const auto& ext = inputs.carrier;
-      for(int c = 0; c < channels; ++c)
-      {
-        const double carrier
-            = inputs.source.value == inputs.source.External
-                  ? (ext.samples && ext.channels > 0 ? ext.samples[c % ext.channels][i]
-                                                     : 0.)
-                  : (c % 2 ? right : left);
-        if(inputs.source.value == inputs.source.External && carrier != 0.)
-          signal = true;
-        const double mod
-            = std::lerp(carrier, .5 + .5 * carrier, double(inputs.bias.value));
-        emit(
-            c, inputs.audio[c][i] * std::lerp(1., mod, depth)
-                   + inputs.volume.value * carrier);
-      }
+      const double carrier = inputs.source.value == inputs.source.External
+                                 ? (ext.channel ? ext[i] : 0.)
+                                 : oscillator(phase + (alternate ? offset : 0.));
+      if(inputs.source.value == inputs.source.External && carrier != 0.)
+        signal = true;
+      const double mod
+          = std::lerp(carrier, .5 + .5 * carrier, double(inputs.bias.value));
+      emit(inputs.audio[i] * std::lerp(1., mod, depth) + inputs.volume.value * carrier);
       outputs.phase.value = phase / turn;
       outputs.envelope.value = envelope;
       phase += turn * step;
@@ -285,9 +278,8 @@ struct Modulator
       rhythm::Preview p;
       p.bypassed = !playback.active;
       if(inputs.source.value == inputs.source.External && !signal)
-        p.state = (!inputs.carrier.samples || inputs.carrier.channels <= 0)
-                      ? rhythm::Preview::NoCarrier
-                      : rhythm::Preview::SilentCarrier;
+        p.state = (!inputs.carrier.channel) ? rhythm::Preview::NoCarrier
+                                            : rhythm::Preview::SilentCarrier;
       send_message(p);
       signal = false;
     }

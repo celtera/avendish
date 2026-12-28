@@ -19,7 +19,7 @@ struct Scratch
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Time", halp::range{0.001, 4., 0.25}, halp::bar_sync::pulse> time;
     halp::accurate<halp::hslider_f32<"Position", halp::range{0., 1., 0.}>> position;
@@ -43,7 +43,7 @@ struct Scratch
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::val_port<"Speed", float> speed;
     halp::timed_callback<"Capture"> capture;
@@ -117,7 +117,7 @@ struct Scratch
     if(events.empty())
       hand = inputs.position.value;
     const int glide = int(std::round(rhythm::frames(inputs.glide, tape.history.rate)));
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       while(event != events.end() && event->first <= i)
       {
         hand = event->second;
@@ -133,13 +133,12 @@ struct Scratch
           tape.playback.jump();
         }
         outputs.speed.value = 1.;
-        for(int c = 0; c < channels; ++c)
-          emit(c, inputs.audio[c][i]);
+        emit(inputs.audio[i]);
         return;
       }
       if(!slice.size)
       {
-        if(!tape.capture(slice, inputs.time, inputs.audio, i, channels, emit))
+        if(!tape.capture(slice, inputs.time, inputs.audio, i, emit))
           return;
         outputs.capture(i);
         tape.playback.jump();
@@ -163,15 +162,13 @@ struct Scratch
                        : target;
         outputs.position.value = playhead / std::max(1, slice.size - 1);
         outputs.speed.value = velocity;
-        for(int c = 0; c < channels; ++c)
-          emit(c, tape.read(slice, playhead, c, velocity));
+        emit(tape.read(slice, playhead, velocity));
       }
       else
       {
         outputs.speed.value = 0.;
         // A stopped hand produces silence, not a held DC sample.
-        for(int c = 0; c < channels; ++c)
-          emit(c, 0.);
+        emit(0.);
       }
     });
   }

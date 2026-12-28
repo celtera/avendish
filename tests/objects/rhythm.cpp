@@ -43,10 +43,16 @@ struct Host
 {
   avnd::effect_container<Effect> instance;
   avnd::process_adapter<Effect> adapter;
-  Effect& fx = instance.effect;
+  static_assert(avnd::monophonic_audio_processor<Effect>);
+  Effect& fx;
   int clock{}, channels{};
 
-  Host(int n = 1, double rate = 1024.) { prepare(n, rate); }
+  Host(int n = 1, double rate = 1024.) : fx{[this]() -> Effect& {
+    // Keep references held across the layout changes in these tests stable.
+    instance.effect.reserve(8);
+    instance.init_channels(1,1);
+    return instance.effect.front();
+  }()} { prepare(n, rate); }
 
   void prepare(int n, double rate)
   {
@@ -57,8 +63,6 @@ struct Host
         .frames_per_buffer = 512,
         .rate = rate};
     instance.init_channels(n, n);
-    // A flat host supplies the layout of all but the last dynamic input.
-    fx.inputs.audio.channels = n;
     adapter.allocate_buffers(setup, double{});
     avnd::prepare(instance, setup);
     fx.inputs.fade.value = 0.; // Sample identity tests use hard cuts.
@@ -76,6 +80,8 @@ struct Host
       src[c] = in[c].data();
       dst[c] = out[c].data();
     }
+    for(int c = 1; c < channels; ++c)
+      instance.effect[c].inputs = fx.inputs;
     adapter.process(
         instance, avnd::span<double*>{src.data(), src.size()},
         avnd::span<double*>{dst.data(), dst.size()}, frames);
@@ -674,9 +680,8 @@ TEST_CASE(
   fx.inputs.grid.value = 2.f / 1024;
   double src[]{1, 2, 3, 4}, dst[4]{};
   double *a = src, *b = dst;
-  fx.inputs.audio.samples = &a;
-  fx.outputs.audio.samples = &b;
-  fx.outputs.audio.channels = 1;
+  fx.inputs.audio.channel = a;
+  fx.outputs.audio.channel = b;
   halp::tick_musical t{};
   t.frames = 4;
   t.end_position_in_quarters = 1.;
@@ -700,9 +705,8 @@ TEST_CASE("Quantized impulse waits for its grid across callbacks", "[rhythm]")
   fx.inputs.quantize.value = halp::grid_value::note(.25);
   double src[]{1, 2, 3}, dst[3]{};
   double *a = src, *b = dst;
-  fx.inputs.audio.samples = &a;
-  fx.outputs.audio.samples = &b;
-  fx.outputs.audio.channels = 1;
+  fx.inputs.audio.channel = a;
+  fx.outputs.audio.channel = b;
   halp::tick_musical t{};
   t.frames = 3;
   t.end_position_in_quarters = .75;
@@ -918,9 +922,8 @@ TEST_CASE(
   p.sync.value = p.sync.Transport;
   double in[12], out[12];
   std::fill_n(in, 12, 1.);
-  double *src[] = {in}, *dst[] = {out};
-  p.audio.samples = src;
-  h.fx.outputs.audio.samples = dst;
+  p.audio.channel = in;
+  h.fx.outputs.audio.channel = out;
   ao::Gater::tick tick{12};
   tick.end_position_in_quarters = 12. / 512;
   tick.tempo = 120;
@@ -961,8 +964,8 @@ TEST_CASE(
   h.run(10);
   double src[]{11, 12, 13, 14, 15, 16}, dst[6]{};
   double *a = src, *b = dst;
-  fx.inputs.audio.samples = &a;
-  fx.outputs.audio.samples = &b;
+  fx.inputs.audio.channel = a;
+  fx.outputs.audio.channel = b;
   halp::tick_musical t{};
   t.frames = 6;
   t.end_position_in_quarters = 1.5;
@@ -1075,15 +1078,14 @@ TEST_CASE(
     p.scope.value = p.scope.All;
   double src[]{1, 2, 3, 4, 5, 6, 7, 8}, dst[8]{};
   double *a = src, *b = dst;
-  p.audio.samples = &a;
-  fx.outputs.audio.samples = &b;
-  fx.outputs.audio.channels = 1;
+  p.audio.channel = a;
+  fx.outputs.audio.channel = b;
   halp::tick_musical t{};
   t.frames = 2;
   t.end_position_in_quarters = .5;
   fx(t);
-  a += 2;
-  b += 2;
+  p.audio.channel += 2;
+  fx.outputs.audio.channel += 2;
   t.frames = 6;
   t.start_position_in_quarters = .5;
   t.end_position_in_quarters = 2.;

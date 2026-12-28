@@ -19,7 +19,7 @@ struct BufferFreeze
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Time", halp::range{0.001, 8., 0.5}, halp::bar_sync::pulse> time;
     halp::hslider_f32<"Speed", halp::range{-4., 4., 1.}> speed;
@@ -47,7 +47,7 @@ struct BufferFreeze
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::val_port<"Speed", float> speed;
     halp::timed_callback<"Repeat"> repeat;
@@ -119,7 +119,7 @@ struct BufferFreeze
     const double speed = halp::safe_isfinite(inputs.speed.value)
                              ? std::clamp(inputs.speed.value, -4.f, 4.f)
                              : 0.;
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       const bool hold = tape.playback.frozen;
       outputs.frozen.value = hold && tape.held;
       if(!hold
@@ -131,14 +131,13 @@ struct BufferFreeze
           ++age;
         else
           age = 0;
-        for(int c = 0; c < channels; ++c)
-          emit(c, inputs.audio[c][i]);
+        emit(inputs.audio[i]);
         return;
       }
       const bool fresh = !slice.size;
       if(fresh)
       {
-        if(!tape.capture(slice, inputs.time, inputs.audio, i, channels, emit))
+        if(!tape.capture(slice, inputs.time, inputs.audio, i, emit))
           return;
         tape.held = true;
         outputs.capture(i);
@@ -171,15 +170,12 @@ struct BufferFreeze
       }
       outputs.position.value = (lo + position) / slice.size;
       outputs.speed.value = speed;
-      for(int c = 0; c < channels; ++c)
       {
-        const double dry = inputs.audio[c][i];
-        emit(
-            c,
-            speed == 0. ? 0. : seam.blend(tape, c, tape.read(loop, position, c, speed)));
+        const double dry = inputs.audio[i];
+        emit(speed == 0. ? 0. : seam.blend(tape, tape.read(loop, position, speed)));
         if(speed != 0. && (inputs.overdub.value || inputs.feedback.value != 1.f))
         {
-          auto& v = tape.history[(loop.start + int(position)) % tape.ring][c];
+          auto& v = tape.history[(loop.start + int(position)) % tape.ring];
           v = v * inputs.feedback.value + dry * inputs.overdub.value;
         }
       }

@@ -18,7 +18,7 @@ struct HalfTime
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Time", halp::range{0.001, 8., 0.5}, halp::bar_sync::pulse> time;
     rhythm::Mix mix;
@@ -31,7 +31,7 @@ struct HalfTime
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Phase", float> phase;
     halp::timed_callback<"Repeat"> repeat;
     halp::val_port<"Capacity", float> capacity;
@@ -78,15 +78,14 @@ struct HalfTime
     const double increment = 1. / duration;
     const double ratio = rhythm::bounded(inputs.ratio.value, .125, 1., .5);
     const double offset = rhythm::bounded(inputs.offset.value, 0., 1.) * duration;
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       if(!age)
       {
         outputs.repeat(i);
         tape.playback.jump();
       }
       outputs.phase.value = phase;
-      for(int c = 0; c < channels; ++c)
-        emit(c, tape.delay(age * (1. - ratio) + offset, c, ratio));
+      emit(tape.delay(age * (1. - ratio) + offset, ratio));
       phase += increment;
       if(++age >= tape.history.capacity || phase >= 1. - 1e-10)
       {

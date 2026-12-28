@@ -23,15 +23,16 @@ struct process_adapter<T> : audio_buffer_storage<T>
     {
       using sample_type = typename needs_storage<FP, T>::needed_storage_t;
       // Conversion scratch is reused sequentially, never copied between instances.
-      this->input_buffer_for(sample_type{}).resize(setup.frames_per_buffer);
+      this->input_buffer_for(sample_type{}).resize(setup.frames_per_buffer * (mono_sidechain<T> ? 2 : 1));
       this->output_buffer_for(sample_type{}).resize(setup.frames_per_buffer);
     }
   }
 
   template <typename FP>
-  void process_channel(FP* input, FP* output, auto state, const auto& tick)
+  void process_channel(FP* input, FP* side, FP* output, auto state, const auto& tick)
   {
-    i_info::for_all(state.inputs, [&](auto& port) { port.channel = input; });
+    int index = 0;
+    i_info::for_all(state.inputs, [&](auto& port) { port.channel = index++ ? side : input; });
     o_info::for_all(state.outputs, [&](auto& port) { port.channel = output; });
     auto& fx = state.effect;
     if constexpr(requires { fx(state.inputs, state.outputs, tick); })
@@ -61,26 +62,35 @@ struct process_adapter<T> : audio_buffer_storage<T>
       avnd::effect_container<T>& implementation, avnd::span<FP*> in,
       avnd::span<FP*> out, const auto& tick, auto&&... params)
   {
-    assert(in.size() == out.size());
+    assert(mono_sidechain<T> ? in.size() >= out.size() : in.size() == out.size());
+    const auto voices = std::min(in.size(), out.size());
     process_smooth(implementation, params...);
     const auto frames = get_frames(tick);
     const auto local_tick = get_tick_or_frames(implementation, tick);
     auto states = implementation.full_state();
     auto it = states.begin();
-    for(std::size_t channel = 0; channel < in.size() && it != states.end(); ++channel, ++it)
+    for(std::size_t channel = 0; channel < voices && it != states.end(); ++channel, ++it)
     {
+      // Flat hosts put sidechain rows after the main input. A single
+      // sidechain drives all voices; a wider one is paired cyclically.
+      FP* side{};
+      if constexpr(mono_sidechain<T>)
+        if(in.size() > voices)
+          side = in[voices + channel % (in.size() - voices)];
       if constexpr(needs_storage<FP, T>::value)
       {
         using sample_type = typename needs_storage<FP, T>::needed_storage_t;
         auto* input = this->input_buffer_for(sample_type{}).data();
         auto* output = this->output_buffer_for(sample_type{}).data();
         std::copy_n(in[channel], frames, input);
-        process_channel(input, output, *it, local_tick);
+        if(side)
+          std::copy_n(side, frames, input + frames);
+        process_channel(input, side ? input + frames : nullptr, output, *it, local_tick);
         std::copy_n(output, frames, out[channel]);
       }
       else
       {
-        process_channel(in[channel], out[channel], *it, local_tick);
+        process_channel(in[channel], side, out[channel], *it, local_tick);
       }
     }
   }

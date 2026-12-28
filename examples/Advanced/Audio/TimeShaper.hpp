@@ -22,7 +22,7 @@ struct TimeShaper
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Cycle", halp::range{0.001, 8., 0.5}, halp::bar_sync::pulse>
         cycle;
@@ -63,7 +63,7 @@ struct TimeShaper
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::val_port<"Phase", float> phase;
     halp::timed_callback<"Repeat"> repeat;
@@ -175,7 +175,7 @@ struct TimeShaper
     auto event = events.begin();
     if(events.empty())
       hand = p.position.value;
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       while(event != events.end() && event->first <= i)
         hand = (event++)->second;
       if(wasDelay != delay || (delay && tape.paused) != looping)
@@ -191,8 +191,7 @@ struct TimeShaper
                                        : tape.length(window());
         if(!delay && tape.available < length)
         {
-          for(int c = 0; c < channels; ++c)
-            emit(c, p.audio[c][i]);
+          emit(p.audio[i]);
           return;
         }
         period = tape.duration(p.cycle);
@@ -228,13 +227,11 @@ struct TimeShaper
       }
       outputs.phase.value = phase;
       outputs.position.value = index / std::max(1, slice.size - 1);
-      for(int c = 0; c < channels; ++c)
-        emit(
-            c, !delay    ? tape.read(slice, index, c, speed)
-               : looping ? tape.read(
-                               slice, rhythm::wrap(heldHead - index, slice.size), c,
-                               1. - speed)
-                         : tape.delay(index, c, 1. - speed));
+      emit(
+          !delay ? tape.read(slice, index, speed)
+          : looping
+              ? tape.read(slice, rhythm::wrap(heldHead - index, slice.size), 1. - speed)
+              : tape.delay(index, 1. - speed));
       if(looping && ++heldHead >= slice.size)
         heldHead = 0;
       ++frame;

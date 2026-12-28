@@ -17,7 +17,7 @@ struct PitchRepeat
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Time", halp::range{0.001, 4., 0.125}, halp::bar_sync::pulse>
         time;
@@ -51,7 +51,7 @@ struct PitchRepeat
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::val_port<"Index", int> index;
     halp::timed_callback<"Repeat"> repeat;
@@ -134,7 +134,7 @@ struct PitchRepeat
   using tick = halp::tick_musical;
   void operator()(const tick& t) noexcept
   {
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       if(!slice.size)
       {
         const int length = tape.length(inputs.time);
@@ -142,8 +142,7 @@ struct PitchRepeat
            || tape.available < length)
         {
           ++frame;
-          for(int c = 0; c < channels; ++c)
-            emit(c, inputs.audio[c][i]);
+          emit(inputs.audio[i]);
           return;
         }
         slice = tape.previous(length);
@@ -182,12 +181,9 @@ struct PitchRepeat
         }
       }
       outputs.position.value = position / slice.size;
-      for(int c = 0; c < channels; ++c)
-        emit(
-            c, done ? inputs.audio[c][i]
-                    : gain
-                          * seam.blend(
-                              tape, c, tape.read(slice, position, c, speed, gain)));
+      emit(
+          done ? inputs.audio[i]
+               : gain * seam.blend(tape, tape.read(slice, position, speed, gain)));
       if(!done)
       {
         previous = position;

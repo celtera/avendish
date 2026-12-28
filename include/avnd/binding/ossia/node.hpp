@@ -109,6 +109,70 @@ static void safety_checks(const ossia::token_request& tk, ossia::exec_state_faca
 
 // void process(double** in, double** out, int N)
 
+// Span and linear ports borrow their storage until all voices have run.
+// Keep voice zero in the regular host buffers and prepare independent rows
+// for the other voices when the audio layout is negotiated.
+template <typename T>
+struct node_control_buffers : avnd::control_storage<T>
+{
+};
+
+template <independent_voice_inputs T>
+  requires(
+      avnd::span_timed_parameter_input_introspection<T>::size > 0
+      || avnd::linear_timed_parameter_input_introspection<T>::size > 0)
+struct node_control_buffers<T> : avnd::control_storage<T>
+{
+  using spans = avnd::span_timed_parameter_input_introspection<T>;
+  using linear = avnd::linear_timed_parameter_input_introspection<T>;
+  struct row
+      : avnd::span_timed_param_input_storage<T>
+      , avnd::linear_timed_param_input_storage<T>
+  {
+  };
+  std::vector<row> extra;
+  auto& timed_spans(std::size_t voice) noexcept
+  {
+    return voice ? extra[voice - 1].span_timed_inputs : this->span_timed_inputs;
+  }
+  void reserve_space(avnd::effect_container<T>& t, int size)
+  {
+    avnd::control_storage<T>::reserve_space(t, size);
+    extra.resize(t.effect.empty() ? 0 : t.effect.size() - 1);
+    for(std::size_t i = 0; i < extra.size(); ++i)
+    {
+      auto& in = t.full_state(i + 1).inputs;
+      if constexpr(spans::size > 0)
+        spans::for_all_n(in, [&]<auto N>(auto& port, avnd::predicate_index<N>) {
+          auto& buf = tpl::get<N>(extra[i].span_timed_inputs);
+          buf.reserve(avnd::span_timed_capacity(size));
+          port.values = {buf.data(), std::size_t(0)};
+        });
+      if constexpr(linear::size > 0)
+        linear::for_all_n(in, [&]<auto N>(auto& port, avnd::predicate_index<N>) {
+          auto& buf = tpl::get<N>(extra[i].linear_inputs);
+          buf.resize(size);
+          port.values = buf.data();
+        });
+    }
+  }
+  void clear_inputs(avnd::effect_container<T>& t)
+  {
+    avnd::control_storage<T>::clear_inputs(t);
+    for(auto& row : extra)
+    {
+      if constexpr(linear::size > 0)
+        tpl::apply([](auto&... v) {
+          (std::fill(
+               v.begin(), v.end(), typename std::decay_t<decltype(v)>::value_type{}),
+           ...);
+        }, row.linear_inputs);
+      if constexpr(spans::size > 0)
+        tpl::apply([](auto&... v) { (v.clear(), ...); }, row.span_timed_inputs);
+    }
+  }
+};
+
 template <typename T>
 class safe_node_base_base : public ossia::nonowning_graph_node
 {
@@ -164,7 +228,7 @@ public:
     this->midi_tick_batch.clear();
   }
 
-  AVND_NO_UNIQUE_ADDRESS avnd::control_storage<T> control_buffers;
+  AVND_NO_UNIQUE_ADDRESS node_control_buffers<T> control_buffers;
 
   AVND_NO_UNIQUE_ADDRESS oscr::time_control_storage<T> time_controls;
 
@@ -234,6 +298,7 @@ public:
 
     // TODO
     this->impl.init_channels(2, 2);
+    this->time_controls.init(this->impl);
   }
 
   void reinit()
@@ -266,10 +331,13 @@ public:
   template <typename Functor, typename... Args>
   AVND_INLINE_FLATTEN void process_all_ports(Args&&... args)
   {
+    std::size_t voice = 0;
     for(auto [impl, i, o] : this->impl.full_state())
     {
       static_assert(std::is_reference_v<decltype(impl)>);
       Functor f{*this, impl, args...};
+      if constexpr(requires { f.voice = voice; })
+        f.voice = voice++;
       if constexpr(avnd::inputs_type<T>::size > 0)
         process_inputs_impl(f, i);
       if constexpr(avnd::outputs_type<T>::size > 0)
@@ -373,7 +441,7 @@ public:
                                        typename Field, template <typename...> typename L,
                                        typename Ret, typename... Args, std::size_t Idx>(
                                        Field& field, L<Ret, Args...>, avnd::num<Idx>) {
-        return do_callback<safe_node_base, Idx, Field, Ret, Args...>{*this, field};
+        return do_callback<safe_node_base, Idx, Field, Ret, Args...>{*this};
       };
       this->callbacks.wrap_callbacks(this->impl, callbacks_initializer);
     }
@@ -495,6 +563,7 @@ public:
 
     // Initialize the channels for the effect duplicator
     this->impl.init_channels(setup_info.input_channels, setup_info.output_channels);
+    this->time_controls.init(this->impl);
 
     // Setup buffers for storing MIDI messages, FFTs, etc.
 
@@ -543,12 +612,15 @@ public:
     using time_controls = avnd::time_control_input_introspection<T>;
     if constexpr(time_controls::size > 0)
     {
+      if(!ossia::safe_isfinite(new_tempo) || new_tempo <= 0.)
+        return;
       this->tempo = new_tempo;
-      time_controls::for_all_n2(
-          this->impl.inputs(),
-          [this, new_tempo](auto& field, auto pred_idx, auto f_idx) {
-        this->time_controls.set_tempo(this->impl, pred_idx, f_idx, new_tempo);
-          });
+      [this, new_tempo]<std::size_t... I>(std::index_sequence<I...>) {
+        (this->time_controls.set_tempo(
+             this->impl, avnd::predicate_index<I>{},
+             time_controls::index_to_field_index(avnd::predicate_index<I>{}), new_tempo),
+         ...);
+      }(std::make_index_sequence<time_controls::size>{});
     }
   }
 
@@ -638,7 +710,7 @@ public:
 
   void publish_controls_in()
   {
-    // We only care about the inputs of the first one, since they're all the same
+    // The single editor displays the first voice.
     for(auto state : this->impl.full_state())
     {
       publish_controls<avnd::control_input_introspection<T>>(
@@ -715,8 +787,15 @@ public:
   OSSIA_INLINE constexpr bool from_ossia_value(
       Field& field, const ossia::value& src, Val& dst, avnd::field_index<NField>)
   {
-    oscr::from_ossia_value(field, src, dst);
-    return true;
+    if constexpr(avnd::grid_parameter<Field>)
+      return oscr::from_ossia_value(src, dst);
+    else if constexpr(avnd::enum_ish_parameter<Field>)
+      return oscr::from_ossia_value(field, src, dst);
+    else
+    {
+      oscr::from_ossia_value(field, src, dst);
+      return true;
+    }
   }
 
   template <avnd::smooth_parameter_port Field, typename Val, std::size_t NField>
@@ -729,42 +808,50 @@ public:
     return false;
   }
 
-  // Special case: this one may require the current tempo information
+  template <avnd::time_control_port Field, typename Val>
+  void apply_duration(Field& field, Val& dst, const ossia::vec3f& v) const
+  {
+    const bool sync = v[1] != 0.f;
+    dst = sync ? to_seconds(v[0], this->tempo) : v[0];
+    if_possible(field.sync = sync);
+    if constexpr(requires { field.bar_sync = true; })
+      if(sync)
+        field.bar_sync = bar_sync_of(v[1]);
+  }
+
   template <avnd::time_control_port Field, typename Val, std::size_t NField>
   inline bool from_ossia_value(
       Field& field, const ossia::value& src, Val& dst, avnd::field_index<NField> idx)
   {
-    // The inspector sends {time, mode}: mode 0 is seconds, anything else a
-    // musical ratio (see bar_sync_of). A plain number (a cable, an OSC
-    // message) is seconds.
-    ossia::vec2f vec;
-    switch(src.get_type())
-    {
-      case ossia::val_type::FLOAT:
-      case ossia::val_type::INT:
-      case ossia::val_type::BOOL:
-        vec = {ossia::convert<float>(src), 0.f};
-        break;
-      default:
-        vec = ossia::convert<ossia::vec2f>(src);
-        break;
-    }
-    if(vec[1] == 0.)
-    {
-      // Time in seconds, free mode
-      dst = vec[0];
-      this->time_controls.update_control(this->impl, idx, vec[0], false);
-      if_possible(field.sync = false);
-    }
-    else
-    {
-      dst = to_seconds(vec[0], this->tempo);
-      this->time_controls.update_control(this->impl, idx, vec[0], true);
-      if_possible(field.sync = true);
-      if constexpr(requires { field.bar_sync = true; })
-        field.bar_sync = bar_sync_of(vec[1]);
-    }
+    return set_duration(field, src, dst, idx, std::nullopt);
+  }
+
+  template <avnd::time_control_port Field, typename Val, std::size_t NField>
+  bool set_duration(
+      Field& field, const ossia::value& src, Val& dst, avnd::field_index<NField> idx,
+      std::optional<std::size_t> voice)
+  {
+    const auto v = chooser_value(src, false);
+    if(!v)
+      return false;
+    this->time_controls.update_control(this->impl, idx, (*v)[0], (*v)[1] != 0.f, voice);
+    apply_duration(field, dst, *v);
     return true;
+  }
+
+  // Apply the entire edit on the execution thread, at its current tempo.
+  template <std::size_t NField>
+  void duration_updated_from_ui(const ossia::vec3f& v, avnd::field_index<NField> idx)
+  {
+    this->time_controls.update_control(this->impl, idx, v[0], v[1] != 0.f);
+    for(auto state : this->impl.full_state())
+    {
+      auto& field = avnd::pfr::get<NField>(state.inputs);
+      apply_duration(field, field.value, v);
+      if_possible(field.update(state.effect));
+    }
+    this->control.inputs_set.set(
+        avnd::control_input_introspection<T>::field_index_to_index(idx));
   }
 
   void midifile_load_request(std::string& str, int idx)

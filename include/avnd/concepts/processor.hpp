@@ -206,14 +206,20 @@ concept mono_per_channel_port_invocations =
   || std::is_invocable_r_v<void, T, const typename T::inputs&, typename T::outputs&, const typename T::tick&>)
 ;
 
+// Explicit opt-in: ordinary two-input processors (e.g. stereo to mono)
+// must not be replicated. The first input determines the number of voices.
+template <typename T>
+concept mono_sidechain = requires { T::mono_sidechain; };
+
 template <typename FP, typename T>
 concept mono_per_channel_port_processor
-    = (mono_sample_array_input_port_count<FP, T> == 1)
+    = (mono_sample_array_input_port_count<FP, T> == (mono_sidechain<T> ? 2 : 1))
    && (mono_sample_array_output_port_count<FP, T> == 1)
    && mono_per_channel_port_invocations<FP, T>;
 
 template <typename FP, typename T>
 concept poly_per_channel_port_processor =
+    !mono_per_channel_port_processor<FP, T> &&
     ((mono_sample_array_input_port_count<FP, T> > 1)
      || (mono_sample_array_output_port_count<FP, T> > 1)
      || (mono_sample_array_input_port_count<FP, T> != mono_sample_array_output_port_count<FP, T>))
@@ -237,6 +243,7 @@ template <typename FP, typename T>
 concept monophonic_processor = effect_is_sane<FP, T> && (
     mono_per_channel_arg_processor<FP, T>
  || monophonic_single_port_audio_effect<FP, T>
+ || mono_per_channel_port_processor<FP, T>
  || mono_per_sample_arg_processor<FP, T>
  || mono_per_sample_port_processor<FP, T>
 );

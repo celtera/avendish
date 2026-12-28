@@ -19,7 +19,12 @@
 
 namespace ao::rhythm
 {
-using Audio = halp::dynamic_audio_bus<"Audio", double>;
+using Audio = halp::audio_channel<"Audio", double>;
+using Output = halp::audio_channel<"Output", double>;
+struct ChannelSetup : halp::setup
+{
+  int subinstance{};
+};
 struct Active : halp::accurate<halp::toggle<"Active", halp::default_on_toggle>>
 {
   halp_meta(description, "On: start the effect. Off: bypass it and hear the live input.")
@@ -185,7 +190,7 @@ inline int gridFrame(
 struct Playback
 {
   bool discontinuity{}, active{true}, pending{}, frozen{}, jumped{}, cut{}, playing{};
-  int fade{}, duration{}, limit{}, remaining{}, last_channels{};
+  int fade{}, duration{}, limit{}, remaining{};
   double end{}, rate{};
   // Non-tape processors and interrupted fades fall back to the last output.
   // Never start a fade from silence on the first frame after a seek.
@@ -194,7 +199,7 @@ struct Playback
     double last{}, before{};
   };
   bool fromLive{}, started{}, interrupted{};
-  std::array<Transition, 256> transitions{};
+  Transition state{};
 
   void prepare(double sr) noexcept
   {
@@ -219,27 +224,22 @@ struct Playback
   {
     auto& out = outputs.audio;
     const int count = tick.frames;
-    const int channels = std::min(in.audio.channels, out.channels);
-    for(int c = channels; c < out.channels; ++c)
-      std::fill_n(out[c], count, 0.);
-    if(count <= 0 || !channels)
+    if(count <= 0 || !in.audio.channel || !out.channel)
       return;
     const double start = tick.start_position_in_quarters;
     const double stop = tick.end_position_in_quarters;
     bool seek = playing && stop > start && std::abs(start - end) > 1e-6;
     end = stop;
     playing = stop > start;
-    if(seek || last_channels != channels)
+    if(seek || !started)
     {
-      last_channels = channels;
       remaining = 0;
       pending = cut = fromLive = started = false;
       if constexpr(requires { in.hold; })
         frozen = true;
       else
         frozen = false;
-      for(int c = 0; c < std::min(channels, int(transitions.size())); ++c)
-        transitions[c] = {};
+      state = {};
     }
     fade = int(std::round(rate * bounded(in.fade.value, 0., .05)));
     remaining = std::min(remaining, fade);
@@ -328,38 +328,31 @@ struct Playback
         cut = true;
       }
       if constexpr(!std::is_same_v<Observe, std::nullptr_t>)
-        observe(i, channels, active);
-      auto emit = [&](int c, double wet) {
-        double sample = std::lerp(in.audio[c][i], wet, mix);
-        if(c < int(transitions.size()))
+        observe(i, active);
+      auto emit = [&](double wet) {
+        const double dry = in.audio[i];
+        double sample = std::lerp(dry, wet, mix);
+        if(cut && started)
         {
-          auto& state = transitions[c];
-          if(cut && started)
-          {
-            if(!c)
-            {
-              interrupted = remaining != 0;
-              remaining = duration = limit;
-            }
-            state.before = state.last;
-          }
-          if(remaining)
-          {
-            double previous = fromLive ? in.audio[c][i] : state.before;
-            if constexpr(!std::is_same_v<Tail, std::nullptr_t>)
-              if(!fromLive && !interrupted)
-                previous = std::lerp(in.audio[c][i], tail(c, in.audio[c][i]), mix);
-            sample = std::lerp(sample, previous, double(remaining) / duration);
-          }
-          state.last = sample;
+          interrupted = remaining != 0;
+          remaining = duration = limit;
+          state.before = state.last;
         }
-        out[c][i] = sample;
+        if(remaining)
+        {
+          double previous = fromLive ? dry : state.before;
+          if constexpr(!std::is_same_v<Tail, std::nullptr_t>)
+            if(!fromLive && !interrupted)
+              previous = std::lerp(dry, tail(dry), mix);
+          sample = std::lerp(sample, previous, double(remaining) / duration);
+        }
+        state.last = sample;
+        out[i] = sample;
       };
       if(active)
-        process(i, channels, emit);
+        process(i, emit);
       else
-        for(int c = 0; c < channels; ++c)
-          emit(c, in.audio[c][i]);
+        emit(in.audio[i]);
       if(remaining)
         --remaining;
       if(!remaining)
@@ -374,25 +367,17 @@ struct History
 {
   std::vector<double> data;
   double rate{};
-  int capacity{}, channels{};
-  void prepare(halp::setup setup, int banks = 1)
+  int capacity{};
+  void prepare(halp::setup setup, int banks)
   {
     rate = setup.rate;
-    channels = 0;
-    data.resize(std::size_t(16 * rate) * banks);
-  }
-  bool layout_changed(int count) noexcept
-  {
-    if(count == channels)
-      return false;
-    channels = count;
-    capacity = std::min(int(8 * rate), int(16 * rate) / std::max(1, count));
-    return true;
+    capacity = int(8 * rate);
+    data.resize(std::size_t(capacity) * banks);
   }
   int length(double seconds) const noexcept
   {
     return std::min(capacity, int(std::round(frames(seconds, rate))));
   }
-  double* operator[](int frame) noexcept { return data.data() + frame * channels; }
+  double& operator[](int frame) noexcept { return data[frame]; }
 };
 }

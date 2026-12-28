@@ -2,6 +2,7 @@
 #include "../examples/Advanced/Audio/HalfTime.hpp"
 #include "../examples/Advanced/Audio/TimeShaper.hpp"
 #include "../examples/Advanced/Audio/Modulator.hpp"
+#include "../examples/Advanced/Audio/Retrigger.hpp"
 
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph_utils.hpp>
@@ -14,6 +15,9 @@
 #include <catch2/generators/catch_generators.hpp>
 #include <halp/audio.hpp>
 #include <halp/controls.hpp>
+#include <halp/dynamic_combobox.hpp>
+#include <halp/folder_combobox.hpp>
+#include <halp/grid_chooser.hpp>
 #include <halp/meta.hpp>
 
 #include <memory>
@@ -101,6 +105,29 @@ struct MonoGain
   float operator()(float in) { return in * inputs.gain; }
 };
 
+struct TimedGain
+{
+  struct
+  {
+    struct
+    {
+      static constexpr auto name() { return "Frame"; }
+      float value{};
+      std::optional<float>* values{};
+    } linear;
+    halp::accurate_span<halp::val_port<"Events", float>> events;
+  } inputs;
+
+  float operator()(float in)
+  {
+    const auto events = inputs.events.values;
+    const float gain = inputs.linear.values[4].value_or(0.f);
+    if(events.size() == 2 && events[0].frame == 4 && events[1].frame == 4)
+      return gain + 10.f * events[0].value + 100.f * events[1].value;
+    return gain;
+  }
+};
+
 struct RunsOnce
 {
   halp_flag(single_exec);
@@ -156,6 +183,13 @@ struct source_node final : ossia::nonowning_graph_node
   }
 };
 
+struct control_source final : ossia::nonowning_graph_node
+{
+  ossia::value_outlet out;
+  control_source() { m_outlets.push_back(&out); }
+  std::string label() const noexcept override { return "control"; }
+};
+
 struct harness
 {
   ossia::execution_state state;
@@ -201,6 +235,19 @@ struct harness
     edge->init();
     sources.push_back(src);
     edges.push_back(edge);
+  }
+
+  std::shared_ptr<control_source> control(
+      const std::shared_ptr<ossia::graph_node>& node, int inlet)
+  {
+    auto src = std::make_shared<control_source>();
+    auto edge = std::make_shared<ossia::graph_edge>(
+        ossia::immediate_glutton_connection{}, &src->out, node->root_inputs()[inlet], src, node);
+    edge->init();
+    edges.push_back(edge);
+    src->request(token);
+    src->out->type = ossia::val_type::LIST;
+    return src;
   }
 
   //! One tick, with the upstream box k writing channels[k] channels, or
@@ -479,7 +526,8 @@ TEST_CASE(
 {
   harness h;
   auto node = h.make<ao::TimeShaper>();
-  node->impl.inputs().fade.value = 0.;
+  for(auto state : node->impl.full_state())
+    state.inputs.fade.value = 0.;
   h.connect(node, 0);
   // The host sends free time as seconds and the editor sends a list of segments.
   node->root_inputs()[2]->cast<ossia::value_port>().write_value(
@@ -504,9 +552,11 @@ TEST_CASE(
 {
   harness h;
   auto first = h.make<ao::HalfTime>();
-  first->impl.inputs().fade.value = 0.;
+  for(auto state : first->impl.full_state())
+    state.inputs.fade.value = 0.;
   auto second = h.make<ao::HalfTime>();
-  second->impl.inputs().fade.value = 0.;
+  for(auto state : second->impl.full_state())
+    state.inputs.fade.value = 0.;
   h.connect(first, 0);
   auto cable = std::make_shared<ossia::graph_edge>(
       ossia::immediate_glutton_connection{}, first->root_outputs()[0],
@@ -542,7 +592,8 @@ TEST_CASE("Half Time restarts twice without bypass in a split audio tick", "[oss
 {
   harness h;
   auto node = h.make<ao::HalfTime>();
-  node->impl.inputs().fade.value = 0.;
+  for(auto state : node->impl.full_state())
+    state.inputs.fade.value = 0.;
   h.connect(node, 0);
   auto& trigger = node->root_inputs()[4]->cast<ossia::value_port>();
   trigger.write_value(ossia::impulse{}, 15);
@@ -567,11 +618,12 @@ TEST_CASE("An inspector hit and a later cable hit share a split tick", "[ossia][
 {
   harness h;
   auto node = h.make<ao::HalfTime>();
-  node->impl.inputs().fade.value = 0.;
+  for(auto state : node->impl.full_state())
+    state.inputs.fade.value = 0.;
   h.connect(node, 0);
   h.tick(*node, {1}, 1);
   auto& trigger = node->root_inputs()[4]->cast<ossia::value_port>();
-  using press = decltype(node->impl.inputs().trigger.value);
+  using press = decltype(node->impl.full_state(0).inputs.trigger.value);
   node->control_updated_from_ui<press, 3>(press{std::in_place});
   trigger.write_value(ossia::impulse{}, 15);
   h.tick(*node, {1}, 18);
@@ -611,7 +663,8 @@ TEST_CASE("Trigger Grid distinguishes button and cable in a running musical tick
   const bool all = GENERATE(false, true);
   harness h;
   auto node = h.make<ao::HalfTime>();
-  node->impl.inputs().fade.value = 0.;
+  for(auto state : node->impl.full_state())
+    state.inputs.fade.value = 0.;
   h.connect(node, 0);
   const auto beat = [](int frame) { return 1. + frame / 24000.; };
   h.token.tempo = 120.;
@@ -623,7 +676,7 @@ TEST_CASE("Trigger Grid distinguishes button and cable in a running musical tick
   auto& trigger = node->root_inputs()[4]->cast<ossia::value_port>();
   node->root_inputs()[9]->cast<ossia::value_port>().write_value(
       std::string{all ? "All input" : "GUI only"}, 11);
-  using press = decltype(node->impl.inputs().trigger.value);
+  using press = decltype(node->impl.full_state(0).inputs.trigger.value);
   node->control_updated_from_ui<press, 3>(press{std::in_place});
   trigger.write_value(ossia::impulse{}, 15);
   h.tick(*node, {1}, 18);
@@ -633,4 +686,318 @@ TEST_CASE("Trigger Grid distinguishes button and cable in a running musical tick
   CHECK(out.channel(0)[18] == (all ? 13. : 23.5));
   CHECK(out.channel(0)[19] == 26.);
   CHECK(out.channel(0)[20] == 26.5);
+}
+
+TEST_CASE("Retrigger routes Active events to individual voices", "[ossia][audio][rhythm][voices]")
+{
+  harness h;
+  auto node = h.make<ao::Retrigger>();
+  h.connect(node, 0);
+  auto src = std::make_shared<control_source>();
+  auto edge = std::make_shared<ossia::graph_edge>(
+      ossia::immediate_glutton_connection{}, &src->out, node->root_inputs()[1], src, node);
+  edge->init();
+  h.edges.push_back(edge);
+  src->request(h.token);
+  for(auto state : node->impl.full_state())
+  {
+    // During capture Wet is silent; bypass passes the channel number.
+    state.inputs.routing.value = state.inputs.routing.Wet;
+    state.inputs.fade.value = 0.;
+  }
+  h.token.tempo = 120.;
+  node->root_inputs()[2]->cast<ossia::value_port>().write_value(ossia::vec2f{.25f, 1.f}, 11);
+  src->out->write_value(ossia::vec2f{1.f, 0.f}, 15);
+  src->out->write_value(std::vector<ossia::value>{false, true}, 21);
+  src->out->write_value(std::vector<ossia::value>{}, 24);
+  src->out->write_value(std::string{"invalid"}, 25);
+  h.tick(*node, {2});
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  REQUIRE(out.channels() == 2);
+  auto check = [&](int frame, double l, double r) {
+    CAPTURE(frame);
+    CHECK(out.channel(0)[frame] == l);
+    CHECK(out.channel(1)[frame] == r);
+  };
+  for(auto state : node->impl.full_state())
+  {
+    CHECK(state.inputs.initial.sync);
+    CHECK(state.inputs.initial.value == .5f);
+  }
+  check(14, 0., 0.);
+  check(15, 0., 2.);
+  check(20, 0., 2.);
+  check(21, 1., 0.);
+  check(27, 1., 0.);
+  src->disable();
+  h.tick(*node, {2});
+  check(11, 1., 0.);
+  node->control_updated_from_ui<bool, 0>(true);
+  h.tick(*node, {2});
+  check(11, 0., 0.);
+  // An event in the next slice must not change the persistent toggle yet.
+  auto& active = node->root_inputs()[1]->cast<ossia::value_port>();
+  active.write_value(ossia::vec2f{0.f, 1.f}, 28);
+  h.tick(*node, {2});
+  check(27, 0., 0.);
+}
+
+TEST_CASE("Voice controls extend the last value and still broadcast scalars", "[ossia][audio][voices]")
+{
+  harness h;
+  auto node = h.make<MonoGain>();
+  h.connect(node, 0);
+  auto& gain = node->root_inputs()[1]->cast<ossia::value_port>();
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  auto check = [&](ossia::value value, std::initializer_list<double> expected) {
+    gain.write_value(std::move(value), 11);
+    h.tick(*node, {int(expected.size())});
+    REQUIRE(out.channels() == expected.size());
+    int c = 0;
+    for(double sample : expected)
+      CHECK(out.channel(c++)[11] == sample);
+  };
+  check(ossia::vec2f{.5f, 1.f}, {.5});
+  check(ossia::vec3f{1.f, .5f, 0.f}, {1., 1., 0., 0.});
+  check(ossia::vec4f{0.f, 1.f, .5f, .25f}, {0., 2., 1.5, 1.});
+  check(std::vector<ossia::value>{.5f, 1.f}, {.5, 2., 3., 4.});
+  check(std::vector<ossia::value>{}, {.5, 2., 3., 4.});
+  check(.25f, {.25, .5});
+}
+
+TEST_CASE("Linear and span events have independent voice storage", "[ossia][audio][voices]")
+{
+  harness h;
+  auto node = h.make<TimedGain>();
+  h.connect(node, 0);
+  auto& gain = node->root_inputs()[1]->cast<ossia::value_port>();
+  auto& events = node->root_inputs()[2]->cast<ossia::value_port>();
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  for(int n : {2, 1, 3})
+  {
+    gain.write_value(ossia::vec3f{1, 2, 3}, 15);
+    events.write_value(ossia::vec3f{4, 5, 6}, 15);
+    events.write_value(ossia::vec3f{7, 8, 9}, 15);
+    h.tick(*node, {n});
+    REQUIRE(out.channels() == n);
+    for(int c = 0; c < n; ++c)
+      CHECK(out.channel(c)[11] == 741. + 111. * c);
+    h.tick(*node, {n});
+    for(int c = 0; c < n; ++c)
+      CHECK(out.channel(c)[11] == 0.);
+  }
+}
+
+namespace
+{
+struct VoiceClock
+{
+  struct
+  {
+    halp::time_chooser<"Duration", halp::range{0., 8., .5}, halp::bar_sync::pulse> duration;
+    halp::grid_chooser<"Grid"> grid;
+  } inputs;
+
+  float operator()(float in)
+  {
+    return in * inputs.duration.value + inputs.grid.value.offset;
+  }
+};
+
+enum class Wave { Sine, Square, Saw };
+struct VoiceChoice
+{
+  struct
+  {
+    halp::combobox_t<"Wave", Wave> wave;
+    halp::string_enum_t<Wave, "Shape"> shape;
+    struct
+    {
+      static constexpr auto name() { return "Routing"; }
+      enum widget { combobox };
+      struct range
+      {
+        std::pair<std::string_view, int> values[3]{{"First", 0}, {"Second", 7}, {"Last", 1}};
+        int init{};
+      };
+      int value{};
+    } routing;
+    halp::dynamic_combobox<"Index"> index;
+    halp::folder_combobox<"File"> file;
+  } inputs;
+
+  float operator()(float in)
+  {
+    return in * (100 * int(inputs.wave.value) + 10 * (inputs.shape.value == "Square")
+                 + inputs.routing.value);
+  }
+};
+}
+
+TEST_CASE("Duration and grid keep their shape and tempo per voice", "[ossia][audio][voices]")
+{
+  using list = std::vector<ossia::value>;
+  harness h;
+  auto node = h.make<VoiceClock>();
+  h.connect(node, 0);
+  auto& duration = node->root_inputs()[1]->cast<ossia::value_port>();
+  auto& grid = node->root_inputs()[2]->cast<ossia::value_port>();
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  auto inputs = [&](int i) -> auto& { return node->impl.full_state(i).inputs; };
+  h.token.tempo = 120.;
+  auto times = h.control(node, 1);
+  auto grids = h.control(node, 2);
+  times->out->write_value(list{ossia::vec2f{.25f, 3}, list{.125f, 0}}, 11);
+  grids->out->write_value(list{list{2, 2, -.25f}, ossia::vec3f{.5f, 3, .25f}}, 11);
+  h.tick(*node, {3});
+  times->disable();
+  grids->disable();
+  CHECK(out.channel(0)[11] == .25);
+  CHECK(out.channel(1)[11] == .5);
+  CHECK(out.channel(2)[11] == .625);
+  CHECK(inputs(0).duration.sync);
+  CHECK_FALSE(inputs(0).duration.bar_sync);
+  CHECK_FALSE(inputs(1).duration.sync);
+  CHECK(inputs(0).grid.value.unit == halp::grid_unit::bars);
+  CHECK(inputs(2).grid.value.unit == halp::grid_unit::period);
+  h.token.tempo = 60.;
+  h.tick(*node, {3});
+  CHECK(out.channel(0)[11] == .75);
+  CHECK(out.channel(1)[11] == .5);
+  CHECK(out.channel(2)[11] == .625);
+  duration.write_value(list{list{}, list{.125f, 2}}, 11);
+  grid.write_value(list{.25f, 1}, 11);
+  h.tick(*node, {2});
+  CHECK_FALSE(inputs(0).duration.bar_sync);
+  CHECK(inputs(1).duration.bar_sync);
+  CHECK(inputs(1).duration.sync);
+  CHECK(inputs(1).grid.value == halp::grid_value::note(.25));
+  h.tick(*node, {1});
+  h.tick(*node, {3});
+  h.token.tempo = 120.;
+  h.tick(*node, {3});
+  for(int i = 0; i < 3; ++i)
+    CHECK(out.channel(i)[11] == .5 * (i + 1));
+  duration.write_value(list{.125f, 1}, 11);
+  grid.write_value(.5f, 11);
+  h.tick(*node, {2});
+  for(int i = 0; i < 2; ++i)
+  {
+    CHECK(inputs(i).duration.bar_sync);
+    CHECK(inputs(i).duration.value == .25f);
+    CHECK(inputs(i).grid.value == halp::grid_value::seconds(.5));
+  }
+  duration.write_value(list{list{.125f, 3}, list{.5f, 2}}, 11);
+  grid.write_value(list{list{1, -1}, list{0, 0}}, 11);
+  duration.write_value(list{list{"bad", 0}, list{}}, 13);
+  grid.write_value(list{list{.5f, 1e30f}, list{}}, 13);
+  h.tick(*node, {2});
+  CHECK(inputs(0).grid.value.unit == halp::grid_unit::parent);
+  CHECK(inputs(1).grid.value.none());
+  CHECK_FALSE(inputs(0).duration.bar_sync);
+  CHECK(inputs(1).duration.bar_sync);
+  h.token.tempo = 240.;
+  h.tick(*node, {2});
+  CHECK(out.channel(0)[11] == .125);
+  CHECK(out.channel(1)[11] == 1.);
+  duration.write_value(.375f, 11);
+  grid.write_value(ossia::vec3f{.25f, 1, -.125f}, 11);
+  h.tick(*node, {2});
+  for(int i = 0; i < 2; ++i)
+  {
+    CHECK_FALSE(inputs(i).duration.sync);
+    CHECK(inputs(i).duration.value == .375f);
+    CHECK(inputs(i).grid.value.offset == -.125);
+  }
+}
+
+TEST_CASE("Voice choices resolve names, positions and stored elements", "[ossia][audio][voices]")
+{
+  using list = std::vector<ossia::value>;
+  harness h;
+  auto node = h.make<VoiceChoice>();
+  h.connect(node, 0);
+  auto& wave = node->root_inputs()[1]->cast<ossia::value_port>();
+  auto& shape = node->root_inputs()[2]->cast<ossia::value_port>();
+  auto& routing = node->root_inputs()[3]->cast<ossia::value_port>();
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  auto waves = h.control(node, 1);
+  auto shapes = h.control(node, 2);
+  auto routes = h.control(node, 3);
+  waves->out->write_value(list{"Saw", "1"}, 11);
+  shapes->out->write_value(list{1, "Saw"}, 11);
+  routes->out->write_value(list{1, "Second"}, 11);
+  node->root_inputs()[4]->cast<ossia::value_port>().write_value(list{4, "12"}, 11);
+  node->root_inputs()[5]->cast<ossia::value_port>().write_value(list{"kick.wav", 3}, 11);
+  h.tick(*node, {3});
+  CHECK(node->impl.full_state(0).inputs.index.value == 4);
+  CHECK(node->impl.full_state(1).inputs.index.value == 12);
+  CHECK(node->impl.full_state(0).inputs.file.value == "kick.wav");
+  CHECK(node->impl.full_state(2).inputs.file.index() == 3);
+  waves->disable();
+  shapes->disable();
+  routes->disable();
+  CHECK(out.channel(0)[11] == 211.);
+  CHECK(out.channel(1)[11] == 214.);
+  CHECK(out.channel(2)[11] == 321.);
+  wave.write_value(ossia::vec2f{1.f, 2.f}, 11);
+  shape.write_value(list{"Sine", "1"}, 11);
+  routing.write_value(list{"7", "unknown"}, 11);
+  h.tick(*node, {2});
+  CHECK(out.channel(0)[11] == 107.);
+  CHECK(out.channel(1)[11] == 434.);
+}
+
+namespace
+{
+struct TimedChoice
+{
+  struct
+  {
+    halp::accurate<halp::combobox_t<"Wave", Wave>> wave;
+    struct
+    {
+      halp__enum_combobox("Shape", Sine, Sine, Square, Saw)
+      std::optional<enum_type>* values{};
+    } shape;
+    halp::accurate_span<halp::enum_t<Wave, "Mode">> mode;
+  } inputs;
+
+  float operator()(float in)
+  {
+    auto& [wave, shape, mode] = inputs;
+    if(wave.values.size() != 1 || wave.values.begin()->first != 4
+       || !shape.values[4] || shape.values[7] || mode.values.size() != 1
+       || mode.values[0].frame != 4)
+      return -1.f;
+    return in * (100 * int(wave.values.begin()->second) + 10 * int(*shape.values[4])
+                 + int(mode.values[0].value));
+  }
+};
+}
+
+TEST_CASE("Invalid choices never insert default events into a split tick", "[ossia][audio][voices]")
+{
+  using list = std::vector<ossia::value>;
+  harness h;
+  auto node = h.make<TimedChoice>();
+  h.connect(node, 0);
+  for(int i = 1; i <= 3; ++i)
+  {
+    auto& port = node->root_inputs()[i]->cast<ossia::value_port>();
+    port.write_value(list{"Square", "2"}, 15);
+    port.write_value(list{"unknown", "-"}, 18);
+    port.write_value(0, 29);
+  }
+  h.tick(*node, {2});
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  CHECK(out.channel(0)[11] == 111.);
+  CHECK(out.channel(1)[11] == 444.);
+  for(int i = 0; i < 2; ++i)
+  {
+    auto& ports = node->impl.full_state(i).inputs;
+    CHECK(int(ports.wave.value) == i + 1);
+    CHECK(int(ports.shape.value) == i + 1);
+    CHECK(int(ports.mode.value) == i + 1);
+  }
 }

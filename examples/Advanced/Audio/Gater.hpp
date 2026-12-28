@@ -25,7 +25,7 @@ struct Gater
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Step Time", halp::range{0.001, 8., 0.125}, halp::bar_sync::pulse>
         time;
@@ -88,7 +88,7 @@ struct Gater
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Phase", float> phase;
     halp::val_port<"Index", int> index;
     halp::val_port<"Envelope", float> envelope;
@@ -181,8 +181,7 @@ struct Gater
     int line = -1;
     if(bar && running && t.bar_at_end > t.bar_at_start)
       line = halp::musical_to_frame(t.bar_at_end, start, end, t.frames);
-    playback.render(
-        inputs, outputs, t, [this] { reset(); }, [&](int i, int channels, auto emit) {
+    playback.render(inputs, outputs, t, [this] { reset(); }, [&](int i, auto emit) {
       if(running && (p.sync.value != p.sync.Trigger || bar))
       {
         double origin
@@ -222,8 +221,7 @@ struct Gater
       outputs.index.value = index + 1;
       outputs.phase.value = phase;
       outputs.envelope.value = gain;
-      for(int c = 0; c < channels; ++c)
-        emit(c, inputs.audio[c][i] * gain);
+      emit(inputs.audio[i] * gain);
       if(!running || (p.sync.value == p.sync.Trigger && !bar))
       {
         auto stepLength = [&] {

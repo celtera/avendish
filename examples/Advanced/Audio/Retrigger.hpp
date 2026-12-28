@@ -20,7 +20,7 @@ struct Retrigger
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Initial", halp::range{0.001, 8., 0.125}, halp::bar_sync::pulse>
         initial;
@@ -97,7 +97,7 @@ struct Retrigger
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Phase", float> phase;
     halp::timed_callback<"Repeat"> repeat;
     halp::val_port<"Index", int> index;
@@ -201,7 +201,7 @@ struct Retrigger
     const double attack = history.rate * rhythm::bounded(p.attack, 0., .5);
     const double release = history.rate * rhythm::bounded(p.release, 0., .5);
     const double curve = rhythm::bounded(p.curve, .25, 4., 1.);
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       const int captureSize = std::min(history.capacity, requested);
       if(!slice.size)
       {
@@ -271,19 +271,18 @@ struct Retrigger
         read = rhythm::wrap(window - 1. - read, window);
       outputs.phase.value = phase;
       outputs.index.value = index;
-      for(int c = 0; c < channels; ++c)
       {
-        const double dry = p.audio[c][i];
+        const double dry = p.audio[i];
         double wet = done ? dry
                           : tape.read(
-                                {slice.start, window}, read, c, reverse ? -rate : rate,
+                                {slice.start, window}, read, reverse ? -rate : rate,
                                 volume, p.routing.value == p.routing.Add && index)
                                 * volume;
         if(p.routing.value == p.routing.Add && index && !done)
           wet += dry;
         if(p.routing.value == p.routing.Wet && (!index || done))
           wet = 0.;
-        emit(c, wet);
+        emit(wet);
       }
       if(done)
         return;

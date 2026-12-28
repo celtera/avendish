@@ -292,6 +292,8 @@ struct SimpleAudioEffect : clap_plugin
     // conversion storage must exist for both source sample types.
     processor.allocate_buffers(setup_info, float{});
     processor.allocate_buffers(setup_info, double{});
+    if constexpr(avnd::mono_sidechain<T>)
+      setup_info.input_channels = setup_info.output_channels;
     effect.init_channels(setup_info.input_channels, setup_info.output_channels);
 
     // Sample-accurate control ports need their per-buffer storage reserved

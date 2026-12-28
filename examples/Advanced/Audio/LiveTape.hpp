@@ -40,14 +40,14 @@ struct LoopFade
     if(!duration)
       playback.jump();
   }
-  double blend(auto& tape, int channel, double sample) const noexcept
+  double blend(auto& tape, double sample) const noexcept
   {
     if(age >= duration)
       return sample;
     const double position
         = std::clamp(previous - age * velocity, 0., double(tail.size - 1));
     return std::lerp(
-        tape.sample({tail, position, velocity, 1., tape.saved}, channel), sample,
+        tape.sample({tail, position, velocity, 1., tape.saved}), sample,
         double(age) / duration);
   }
   void advance() noexcept
@@ -139,12 +139,11 @@ struct LiveTape
   // repeating slices. The previous window can be as long as the history:
   // save one frame before every write, oldest first, including during bypass.
   int saved{};
-  void preserve(Slice slice, int channels) noexcept
+  void preserve(Slice slice) noexcept
   {
     if(saved < slice.size)
     {
-      std::copy_n(
-          history[(slice.start + saved) % ring], channels, history[ring + saved]);
+      history[ring + saved] = history[(slice.start + saved) % ring];
       ++saved;
     }
   }
@@ -171,6 +170,7 @@ struct LiveTape
     filter = &Sinc::table();
     this->banks = banks;
     history.prepare(setup, banks);
+    ring = 0;
     playback.prepare(setup.rate);
   }
 
@@ -190,26 +190,23 @@ struct LiveTape
 
   // Select a complete preceding window. With no preroll, monitor live input
   // until that window exists, instead of reading into unrecorded storage.
-  bool capture(
-      Slice& slice, double seconds, const Audio& in, int i, int channels,
-      auto emit) noexcept
+  bool capture(Slice& slice, double seconds, const Audio& in, int i, auto emit) noexcept
   {
     const int size = length(seconds);
     if(available < size)
     {
-      for(int c = 0; c < channels; ++c)
-        emit(c, in[c][i]);
+      emit(in[i]);
       return false;
     }
     slice = previous(size);
     return true;
   }
 
-  double sample(const Head& h, int c) noexcept
+  double sample(const Head& h) noexcept
   {
     auto fetch = [&](int index) {
       if(h.liveDelay)
-        return history[behind(std::clamp(index, 0, std::max(0, available)))][c];
+        return history[behind(std::clamp(index, 0, std::max(0, available)))];
       if(index < 0 || index >= h.slice.size)
       {
         index %= h.slice.size;
@@ -217,9 +214,9 @@ struct LiveTape
           index += h.slice.size;
       }
       if(h.slice.start == ring || index < h.saved)
-        return history[ring + index][c];
+        return history[ring + index];
       int frame = h.slice.start + index;
-      return history[frame >= ring ? frame - ring : frame][c];
+      return history[frame >= ring ? frame - ring : frame];
     };
     if(!h.liveDelay && h.slice.size == 1)
       return fetch(0);
@@ -232,47 +229,44 @@ struct LiveTape
   }
 
   double read(
-      Slice slice, double offset, int c, double speed = 1., double gain = 1.,
+      Slice slice, double offset, double speed = 1., double gain = 1.,
       bool add = false) noexcept
   {
     const Head next{slice, offset, speed, gain, saved, false, add};
-    if(!c)
-      head = next;
-    return sample(next, c);
+    head = next;
+    return sample(next);
   }
 
-  double delay(double distance, int c, double speed = 1.) noexcept
+  double delay(double distance, double speed = 1.) noexcept
   {
     distance = bounded(distance, 0., double(std::max(0, available)));
     const Head next{{}, distance, speed, 1., 0, true};
-    if(!c)
-      head = next;
-    return sample(next, c);
+    head = next;
+    return sample(next);
   }
 
   // Continue the old trajectory, including through bypass. Reflect at an
   // exhausted edge: wrapping there would add another discontinuity to the fade.
-  double tail(int c, double dry) noexcept
+  double tail(double dry) noexcept
   {
-    if(!c && playback.cut)
+    if(playback.cut)
       outgoing = previousHead;
     auto& h = outgoing;
     if(h.liveDelay)
     {
-      if(!c)
-        h.position
-            = std::clamp(h.position + 1. - h.speed, 0., double(std::max(0, available)));
+      h.position
+          = std::clamp(h.position + 1. - h.speed, 0., double(std::max(0, available)));
     }
     else if(!h.slice.size)
       return dry;
-    else if(!c)
+    else
     {
       const double next = h.position + h.speed;
       if(next < 0. || next > h.slice.size - 1.)
         h.speed = -h.speed;
       h.position = std::clamp(h.position + h.speed, 0., h.slice.size - 1.);
     }
-    return sample(h, c) * h.gain + (h.add ? dry : 0.);
+    return sample(h) * h.gain + (h.add ? dry : 0.);
   }
 
   int preview_in{};
@@ -368,12 +362,9 @@ struct LiveTape
             const int offset
                 = int((8 * j + k) * int64_t(s.size) / (8 * p.waveform.size()));
             const int idx = s.start == ring ? ring + offset : address(s, offset);
-            for(int c = 0; c < std::min(2, fx.inputs.audio.channels); ++c)
-            {
-              const float v = bounded(history[idx][c], -1., 1.);
-              p.minimum[j] = std::min(p.minimum[j], v);
-              p.waveform[j] = std::max(p.waveform[j], v);
-            }
+            const float v = bounded(history[idx], -1., 1.);
+            p.minimum[j] = std::min(p.minimum[j], v);
+            p.waveform[j] = std::max(p.waveform[j], v);
           }
         }
     }
@@ -387,7 +378,7 @@ struct LiveTape
   {
     auto& p = fx.inputs;
     constexpr bool separate = requires { Effect::independent_loop; };
-    if(history.layout_changed(p.audio.channels))
+    if(!ring)
     {
       head = previousHead = outgoing = {};
       write = 0;
@@ -414,7 +405,7 @@ struct LiveTape
       if constexpr(separate)
         if(!fx.slice.size)
           saved = 0;
-    }, process, [&](int i, int channels, bool active) {
+    }, process, [&](int i, bool active) {
       previousHead = head;
       head = {};
       // Resolve pad and slice events before deciding whether the requested
@@ -433,7 +424,7 @@ struct LiveTape
         }
       }
       if constexpr(separate)
-        preserve(fx.slice, channels);
+        preserve(fx.slice);
       if constexpr(requires { fx.inputs.hold; })
       {
         if(held && !playback.frozen)
@@ -464,8 +455,7 @@ struct LiveTape
           write = 0;
         if(available < history.capacity)
           ++available;
-        for(int c = 0; c < channels; ++c)
-          history[write][c] = p.audio[c][i];
+        history[write] = p.audio[i];
       }
       paused = pause;
       if constexpr(requires { fx.outputs.frozen; })
@@ -477,7 +467,7 @@ struct LiveTape
         if constexpr(requires { fx.lock_bank(); })
           fx.outputs.frozen.value |= fx.lock_bank();
       }
-    }, [&](int c, double dry) { return tail(c, dry); });
+    }, [&](double dry) { return tail(dry); });
     if constexpr(requires { fx.send_message; })
       preview(fx, tick.frames);
   }

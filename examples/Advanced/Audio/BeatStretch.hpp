@@ -21,7 +21,7 @@ struct BeatStretch
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Beat", halp::range{0.001, 8., 0.5}, halp::bar_sync::pulse> beat;
     halp::time_chooser<"Grain", halp::range{0.001, 0.5, 0.04}> grain;
@@ -63,7 +63,7 @@ struct BeatStretch
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Phase", float> phase;
     halp::val_port<"Capacity", float> capacity;
   } outputs;
@@ -111,7 +111,12 @@ struct BeatStretch
     } row3;
   };
   rhythm::LiveTape tape;
-  void prepare(halp::setup setup) { tape.prepare(setup, 2); }
+  bool alternate{};
+  void prepare(rhythm::ChannelSetup setup)
+  {
+    alternate = setup.subinstance % 2;
+    tape.prepare(setup, 2);
+  }
 
   int age{}, hop{}, offset{};
   rhythm::Slice phrase;
@@ -138,7 +143,7 @@ struct BeatStretch
     const double pitch = rhythm::pitch_ratio(inputs.pitch);
     const double overlap = rhythm::bounded(inputs.overlap, .25, .875, .5);
     const double attack = beat * rhythm::bounded(inputs.transient, 0., 1.);
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       const bool capture = stretch < 1. || inputs.sourceTime.value > 0.;
       if(capture && !phrase.size)
       {
@@ -148,8 +153,7 @@ struct BeatStretch
                   : int(std::clamp(beat / stretch, 1., double(tape.history.capacity)));
         if(tape.available < n)
         {
-          for(int c = 0; c < channels; ++c)
-            emit(c, inputs.audio[c][i]);
+          emit(inputs.audio[i]);
           return;
         }
         phrase = tape.previous(n);
@@ -182,20 +186,18 @@ struct BeatStretch
                             : inputs.window.value == inputs.window.Cosine
                                 ? .5 - .5 * std::cos(std::numbers::pi * t)
                                 : t * t * (3. - 2. * t);
-      for(int c = 0; c < channels; ++c)
       {
         auto play = [&](double lag, double separation) {
           if(age < attack)
             lag = 0.;
-          else if(c % 2)
+          else if(alternate)
             lag += separation;
           if(phrase.size)
-            return tape.read(
-                phrase, std::clamp(age - lag, 0., phrase.size - 1.), c, pitch);
-          return tape.delay(lag, c, pitch);
+            return tape.read(phrase, std::clamp(age - lag, 0., phrase.size - 1.), pitch);
+          return tape.delay(lag, pitch);
         };
         double first = play(older, previousSpread);
-        emit(c, std::lerp(first, play(newer, spread), weight));
+        emit(std::lerp(first, play(newer, spread), weight));
       }
       older += 1. - pitch;
       newer += 1. - pitch;

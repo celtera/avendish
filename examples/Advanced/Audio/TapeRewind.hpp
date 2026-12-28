@@ -18,7 +18,7 @@ struct TapeRewind
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Range", halp::range{0.001, 8., 1.}, halp::bar_sync::pulse> range;
     halp::time_chooser<"Ramp", halp::range{0.001, 4., 0.5}> ramp;
@@ -37,7 +37,7 @@ struct TapeRewind
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::val_port<"Speed", float> speed;
     halp::timed_callback<"Finished"> finished;
@@ -104,10 +104,10 @@ struct TapeRewind
     const double speed = halp::safe_isfinite(inputs.speed.value)
                              ? std::clamp(inputs.speed.value, 1.f, 8.f)
                              : 1.;
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       if(!slice.size)
       {
-        if(!tape.capture(slice, inputs.range, inputs.audio, i, channels, emit))
+        if(!tape.capture(slice, inputs.range, inputs.audio, i, emit))
           return;
         outputs.capture(i);
         tape.playback.jump();
@@ -131,10 +131,9 @@ struct TapeRewind
           std::pow(phase, rhythm::bounded(inputs.curve, .25, 4., 1.)));
       outputs.speed.value = done ? 0. : returning ? velocity : -velocity;
       outputs.position.value = done ? 0. : cursor / std::max(1, slice.size - 1);
-      for(int c = 0; c < channels; ++c)
-        emit(
-            c, done ? (inputs.end.value == inputs.end.Live ? inputs.audio[c][i] : 0.)
-                    : tape.read(slice, cursor, c, outputs.speed.value));
+      emit(
+          done ? (inputs.end.value == inputs.end.Live ? inputs.audio[i] : 0.)
+               : tape.read(slice, cursor, outputs.speed.value));
       if(!done)
         distance += velocity;
       phase = std::min(1., phase + increment);

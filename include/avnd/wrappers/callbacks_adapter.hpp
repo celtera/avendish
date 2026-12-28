@@ -68,6 +68,13 @@ struct callback_storage : callback_storage_views<T>
   {
     using outputs_t = typename avnd::outputs_type<T>::type;
 
+    // A block event has one host outlet, not one copy per audio channel.
+    auto& outputs = [&]() -> outputs_t& {
+      if constexpr(requires { effect.full_state(0); })
+        return effect.full_state(0).outputs;
+      else
+        return effect.outputs();
+    }();
     if constexpr(stored_callback_introspection<outputs_t>::size > 0)
     {
       auto setup_dyn = [callback_handler]<auto Idx, auto IdxGlob, typename C>(
@@ -88,7 +95,7 @@ struct callback_storage : callback_storage_views<T>
       };
 
       avnd::stored_callback_introspection<outputs_t>::for_all_n2(
-          effect.outputs(), setup_dyn);
+          outputs, setup_dyn);
     }
 
     if constexpr(view_callback_introspection<outputs_t>::size > 0)
@@ -130,7 +137,7 @@ struct callback_storage : callback_storage_views<T>
       };
 
       avnd::view_callback_introspection<outputs_t>::for_all_n2(
-          effect.outputs(), setup_view);
+          outputs, setup_view);
     }
   }
 };

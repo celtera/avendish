@@ -18,7 +18,7 @@ struct Reverser
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Time", halp::range{0.001, 8., 0.125}, halp::bar_sync::pulse>
         time;
@@ -43,7 +43,7 @@ struct Reverser
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::val_port<"Direction", int> direction;
     halp::timed_callback<"Repeat"> repeat;
@@ -122,7 +122,7 @@ struct Reverser
     const double speed = rhythm::bounded(p.speed, .125, 4., 1.);
     const bool rolling = p.mode.value == p.mode.Chunks || p.mode.value == p.mode.Delay;
     const bool ping = p.mode.value == p.mode.PingPong;
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       if(mode != p.mode.value)
       {
         tape.playback.jump();
@@ -141,8 +141,7 @@ struct Reverser
           ++recorded;
         if(recording || (!ping && tape.available < length))
         {
-          for(int c = 0; c < channels; ++c)
-            emit(c, p.audio[c][i]);
+          emit(p.audio[i]);
           return;
         }
         tape.saved = 0;
@@ -163,8 +162,7 @@ struct Reverser
               = rolling && !tape.playback.frozen ? tape.duration(p.time) : length;
           if(tape.available < n)
           {
-            for(int c = 0; c < channels; ++c)
-              emit(c, p.audio[c][i]);
+            emit(p.audio[i]);
             return;
           }
           slice = tape.previous(n);
@@ -215,12 +213,11 @@ struct Reverser
       position = std::clamp(position, 0., double(slice.size - 1));
       outputs.position.value = position / std::max(1, size - 1);
       outputs.direction.value = direction;
-      for(int c = 0; c < channels; ++c)
       {
-        const auto wet = tape.read(slice, position, c, direction * speed);
+        const auto wet = tape.read(slice, position, direction * speed);
         if(p.mode.value == p.mode.Delay && !tape.playback.frozen)
-          tape.history[tape.write][c] += wet * p.feedback.value;
-        emit(c, wet);
+          tape.history[tape.write] += wet * p.feedback.value;
+        emit(wet);
       }
       if(first != last || position < first)
         position += direction * speed;

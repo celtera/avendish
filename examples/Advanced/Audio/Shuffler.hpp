@@ -23,7 +23,7 @@ struct Shuffler
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Min Time", halp::range{0.001, 8., 0.125}, halp::bar_sync::pulse>
         minimum;
@@ -98,7 +98,7 @@ struct Shuffler
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::val_port<"Index", int> index;
     halp::timed_callback<"Repeat"> repeat;
@@ -335,7 +335,7 @@ struct Shuffler
   {
     if(seed != inputs.seed.value)
       reset();
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       if(position == length)
       {
         choose();
@@ -346,20 +346,19 @@ struct Shuffler
           = rhythm::wrap((speed < 0. ? length - 1. : 0.) + position * speed, length);
       outputs.index.value = number;
       outputs.position.value = source.size ? cursor / length : double(position) / length;
-      for(int c = 0; c < channels; ++c)
       {
-        double sample = inputs.audio[c][i];
+        double sample = inputs.audio[i];
         if(source.size)
         {
           // Cache the rendered slice incrementally, before its source expires.
-          auto& cached = tape.history[tape.ring + position][c];
+          auto& cached = tape.history[tape.ring + position];
           if(!replay)
-            cached = tape.read(source, cursor, c, speed);
-          if(replay && !c)
+            cached = tape.read(source, cursor, speed);
+          if(replay)
             tape.head = {{tape.ring, length}, double(position), 1.};
           sample = cached;
         }
-        emit(c, sample);
+        emit(sample);
       }
       ++position;
       if(sinceTrigger < tape.history.capacity)

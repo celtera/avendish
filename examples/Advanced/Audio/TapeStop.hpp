@@ -17,7 +17,7 @@ struct TapeStop
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     struct : halp::accurate<halp::toggle<"Brake", halp::default_on_toggle>>
     {
@@ -37,7 +37,7 @@ struct TapeStop
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Speed", float> speed;
     halp::timed_callback<"Finished"> finished;
     halp::val_port<"Capacity", float> capacity;
@@ -87,17 +87,16 @@ struct TapeStop
     const double up = 1. / rhythm::frames(inputs.up, tape.history.rate);
     const double curve = rhythm::bounded(inputs.curve, .25, 4., 1.);
     const double minimum = rhythm::bounded(inputs.minimum, 0., 1.);
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       motor.braking = rhythm::switched(inputs.brake, i, motor.braking);
       const double speed = std::lerp(
           1., minimum, curve == 1. ? motor.phase : std::pow(motor.phase, curve));
       motor.report(outputs, i, speed);
-      for(int c = 0; c < channels; ++c)
       {
-        double reel = tape.delay(motor.lag, c);
+        double reel = tape.delay(motor.lag);
         if(!motor.braking)
-          reel = std::lerp(reel, inputs.audio[c][i], speed * speed);
-        emit(c, reel * std::min(1., speed * 8.));
+          reel = std::lerp(reel, inputs.audio[i], speed * speed);
+        emit(reel * std::min(1., speed * 8.));
       }
       motor.advance(speed, down, up, tape.history.capacity);
     });

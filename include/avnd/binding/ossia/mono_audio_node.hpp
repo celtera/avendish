@@ -11,6 +11,7 @@ public:
 
   using safe_node_base<T, safe_node<T>>::safe_node_base;
 
+  template <int Index = 0>
   ossia::audio_inlet& audio_inlet()
   {
     if constexpr(requires { this->audio_ports.in; })
@@ -21,8 +22,8 @@ public:
     {
       using audio_ins
           = avnd::audio_port_introspection<typename avnd::inputs_type<T>::type>;
-      static_assert(audio_ins::size == 1);
-      constexpr int index_of_audio_input = audio_ins::template unmap<0>();
+      static_assert(Index < audio_ins::size);
+      constexpr int index_of_audio_input = audio_ins::template map<Index>();
       return tuplet::get<index_of_audio_input>(this->ossia_inlets.ports);
     }
   }
@@ -37,7 +38,7 @@ public:
       using audio_outs
           = avnd::audio_port_introspection<typename avnd::outputs_type<T>::type>;
       static_assert(audio_outs::size == 1);
-      constexpr int index_of_audio_output = audio_outs::template unmap<0>();
+      constexpr int index_of_audio_output = audio_outs::template map<0>();
       return tuplet::get<index_of_audio_output>(this->ossia_outlets.ports);
     }
   }
@@ -90,12 +91,15 @@ public:
     // Initialize audio ports
     const int current_input_channels = this->channels.actual_runtime_inputs;
     const int current_output_channels = this->channels.actual_runtime_outputs;
-    const double** audio_ins
-        = (const double**)alloca(sizeof(double*) * (1 + current_input_channels));
+    int side_channels = 0;
+    if constexpr(avnd::mono_sidechain<T>)
+      side_channels = std::min(current_input_channels, int(audio_inlet<1>()->channels()));
+    const int rows = current_input_channels + side_channels;
+    double** audio_ins = (double**)alloca(sizeof(double*) * (1 + rows));
     double** audio_outs
         = (double**)alloca(sizeof(double*) * (1 + current_output_channels));
 
-    std::fill_n(audio_ins, 1 + current_input_channels, nullptr);
+    std::fill_n(audio_ins, 1 + rows, nullptr);
     std::fill_n(audio_outs, 1 + current_output_channels, nullptr);
     // The ports span the whole engine buffer; this tick is [start, start + frames).
     for(int i = 0; i < current_input_channels; i++)
@@ -104,11 +108,18 @@ public:
       audio_outs[i] = audio_out.channel(i).data() + start;
     }
 
+    if constexpr(avnd::mono_sidechain<T>)
+    {
+      auto& side = *audio_inlet<1>();
+      for(int c = 0; c < side_channels; ++c)
+        if(side.channel(c).size() >= std::size_t(start + frames))
+          audio_ins[current_input_channels + c] = side.channel(c).data() + start;
+    }
+
     // Run
     this->processor.process(
         this->impl,
-        avnd::span<double*>{
-            const_cast<double**>(audio_ins), std::size_t(current_input_channels)},
+        avnd::span<double*>{audio_ins, std::size_t(rows)},
         avnd::span<double*>{audio_outs, std::size_t(current_output_channels)},
         tick_info{*this, tk, st, frames}, this->smooth);
 
@@ -137,7 +148,7 @@ public:
       using audio_outs
           = avnd::audio_port_introspection<typename avnd::outputs_type<T>::type>;
       static_assert(audio_outs::size == 1);
-      constexpr int index_of_audio_output = audio_outs::template unmap<0>();
+      constexpr int index_of_audio_output = audio_outs::template map<0>();
       return tuplet::get<index_of_audio_output>(this->ossia_outlets.ports);
     }
   }

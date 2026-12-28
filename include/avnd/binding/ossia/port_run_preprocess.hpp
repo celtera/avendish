@@ -2,6 +2,7 @@
 #include <avnd/binding/ossia/from_value.hpp>
 #include <avnd/binding/ossia/geometry.hpp>
 #include <avnd/binding/ossia/port_base.hpp>
+#include <avnd/binding/ossia/time_controls.hpp>
 #include <avnd/binding/ossia/window_functions.hpp>
 #include <avnd/common/struct_reflection.hpp>
 #include <avnd/concepts/fft.hpp>
@@ -111,6 +112,25 @@ inline void load_fft(Field& ctrl, ossia::fft& fft, const double* samples, int N)
   std::fill(fft.input() + N, fft.input() + fft.storage_size(), ossia::fft_real{});
 }
 
+// Like score's mono CLAP and LV2 nodes, extend short vectors with the last
+// component. Borrow list elements; only the inline vector component needs a
+// temporary. An empty list means no event, not zero.
+inline const ossia::value* voice_component(
+    const ossia::value& src, std::size_t voice, ossia::value& scalar) noexcept
+{
+  if(auto* list = src.target<std::vector<ossia::value>>())
+    return list->empty() ? nullptr : &(*list)[std::min(voice, list->size() - 1)];
+  if(auto* v = src.target<ossia::vec2f>())
+    scalar = (*v)[std::min<std::size_t>(voice, 1)];
+  else if(auto* v = src.target<ossia::vec3f>())
+    scalar = (*v)[std::min<std::size_t>(voice, 2)];
+  else if(auto* v = src.target<ossia::vec4f>())
+    scalar = (*v)[std::min<std::size_t>(voice, 3)];
+  else
+    return &src;
+  return &scalar;
+}
+
 template <typename Exec_T, typename Obj_T>
 struct process_before_run
 {
@@ -118,6 +138,42 @@ struct process_before_run
   Obj_T& impl;
   int start{};
   int frames{};
+  std::size_t voice{};
+
+  template <typename Field>
+  const ossia::value*
+  select(const ossia::value& src, ossia::value& scalar) const noexcept
+  {
+    if constexpr(voice_chooser<Obj_T, Field>)
+    {
+      // A vector or flat list is one value. A list of these is polyphonic.
+      if(const auto* list = src.target<std::vector<ossia::value>>())
+      {
+        if(list->empty())
+          return nullptr;
+        const auto& first = list->front();
+        if(first.target<std::vector<ossia::value>>() || first.target<ossia::vec2f>()
+           || first.target<ossia::vec3f>())
+          return voice_component(src, voice, scalar);
+      }
+      return &src;
+    }
+    else if constexpr(voice_scalar<Obj_T, Field>)
+    {
+      auto* v = voice_component(src, voice, scalar);
+      if(!v || !v->valid())
+        return nullptr;
+      if constexpr(momentary_bool_port<Field> && !avnd::enum_ish_parameter<Field>)
+      {
+        if(!v->target<bool>() && !v->target<int>() && !v->target<float>()
+           && !v->target<ossia::impulse>())
+          return nullptr;
+      }
+      return v;
+    }
+    else
+      return &src;
+  }
 
   template <avnd::parameter_port Field, std::size_t Idx>
     requires ossia_port<Field>
@@ -135,21 +191,27 @@ struct process_before_run
   void init_value(
       Field& ctrl, ossia::value_inlet& port, avnd::field_index<Idx> idx) const noexcept
   {
-    // FIXME ensure this is not called for a dynamic_ports
-    if(!port.data.get_data().empty())
+    const auto& data = port.data.get_data();
+    // Mirror the last accepted event. Invalid components do not cancel a
+    // previous event for this voice, nor does a later slice affect this one.
+    for(auto it = data.rbegin(); it != data.rend(); ++it)
     {
-      auto& last = port.data.get_data().back().value;
-
+      if constexpr((voice_scalar<Obj_T, Field> || voice_chooser<Obj_T, Field>
+                    || avnd::enum_ish_parameter<Field>)
+                   && avnd::sample_accurate_parameter_port<Field>)
+        if(it->timestamp < start || it->timestamp >= start + frames)
+          continue;
+      ossia::value scalar;
+      const auto* v = select<Field>(it->value, scalar);
+      if(!v)
+        continue;
       if constexpr(momentary_bool_port<Field> && avnd::control_port<Field>)
       {
-        if(last.template target<ossia::impulse>())
+        if(v->template target<ossia::impulse>())
         {
-          using type = typename Exec_T::processor_type;
-          using controls = avnd::control_input_introspection<type>;
+          using controls = avnd::control_input_introspection<Obj_T>;
           constexpr int control_index = controls::field_index_to_index(idx);
-
-          // A press for this tick; released in finish_run. A control already
-          // on stays on.
+          // A press for this tick; a control already on stays on.
           if(!ctrl.value)
           {
             ctrl.value = true;
@@ -161,19 +223,55 @@ struct process_before_run
         }
       }
 
-      update_value(self, impl, ctrl, last, ctrl.value, idx);
+      if constexpr(voice_chooser<Obj_T, Field> && avnd::time_control_port<Field>)
+      {
+        if(!self.set_duration(ctrl, *v, ctrl.value, idx, voice))
+          continue;
+        if_possible(ctrl.update(impl));
+      }
+      else if constexpr(avnd::enum_ish_parameter<Field> || avnd::grid_parameter<Field>)
+      {
+        if(!self.from_ossia_value(ctrl, *v, ctrl.value, idx))
+          continue;
+        if_possible(ctrl.update(impl));
+      }
+      else
+        update_value(self, impl, ctrl, *v, ctrl.value, idx);
 
       if constexpr(avnd::control_port<Field>)
       {
-        // Get the index of the control in [0; N[
-        using type = typename Exec_T::processor_type;
-        using controls = avnd::control_input_introspection<type>;
-        constexpr int control_index = controls::field_index_to_index(idx);
-
-        // Mark the control as changed
-        self.control.inputs_set.set(control_index);
+        using controls = avnd::control_input_introspection<Obj_T>;
+        self.control.inputs_set.set(controls::field_index_to_index(idx));
       }
+      return;
     }
+  }
+
+  // Validate choices before creating an event, including when overwriting a
+  // previous event at the same sample or the last slot of a full span.
+  template <typename Field, std::size_t Idx>
+  void timed_value(Field& ctrl, const ossia::value& v, avnd::field_index<Idx> idx,
+                   auto&& destination) const noexcept
+  {
+    if constexpr(avnd::enum_ish_parameter<Field> || avnd::grid_parameter<Field>
+                 || avnd::time_control_port<Field>)
+    {
+      decltype(ctrl.value) value{};
+      if constexpr(avnd::time_control_port<Field>)
+      {
+        const auto time = chooser_value(v, false);
+        if(!time)
+          return;
+        // init_value owns the persistent sync state, not the event array.
+        value = (*time)[1] ? to_seconds((*time)[0], self.tempo) : (*time)[0];
+      }
+      else if(!self.from_ossia_value(ctrl, v, value, idx))
+        return;
+      destination() = std::move(value);
+      if_possible(ctrl.update(impl));
+    }
+    else
+      update_value(self, impl, ctrl, v, destination(), idx);
   }
 
   template <avnd::dynamic_ports_port Field, std::size_t Idx>
@@ -195,8 +293,17 @@ struct process_before_run
 
         // FIXME check optional ports case
         if constexpr(!ossia_port<avnd::dynamic_port_type<Field>>)
-          written
-              |= self.from_ossia_value(ctrl.ports[p], last, ctrl.ports[p].value, idx);
+        {
+          using element = avnd::dynamic_port_type<Field>;
+          if constexpr(avnd::enum_ish_parameter<element> || avnd::grid_parameter<element>)
+          {
+            ossia::value scalar;
+            if(auto* v = select<element>(last, scalar))
+              written |= self.from_ossia_value(ctrl.ports[p], *v, ctrl.ports[p].value, idx);
+          }
+          else
+            written |= self.from_ossia_value(ctrl.ports[p], last, ctrl.ports[p].value, idx);
+        }
 
         // FIXME
         // if constexpr(avnd::control_port<Field>)
@@ -260,8 +367,11 @@ struct process_before_run
     {
       if(ts >= start && ts < start + frames)
       {
-        auto& v = ctrl.values[ts - start].emplace();
-        update_value(self, impl, ctrl, val, v, avnd::field_index<Idx>{});
+        ossia::value scalar;
+        if(auto* v = select<Field>(val, scalar))
+          timed_value(ctrl, *v, avnd::field_index<Idx>{}, [&]() -> auto& {
+            return ctrl.values[ts - start].emplace();
+          });
       }
     }
   }
@@ -275,10 +385,15 @@ struct process_before_run
     using span_in = avnd::span_timed_parameter_input_introspection<Obj_T>;
     static constexpr auto storage_index
         = span_in::field_index_to_index(avnd::field_index<Idx>{});
-    auto& buf = get<storage_index>(self.control_buffers.span_timed_inputs);
+    auto& spans = [&]() -> auto& {
+      if constexpr(independent_voice_inputs<Obj_T>)
+        return self.control_buffers.timed_spans(voice);
+      else
+        return self.control_buffers.span_timed_inputs;
+    }();
+    auto& buf = get<storage_index>(spans);
     using timed_type = typename std::decay_t<decltype(buf)>::value_type;
 
-    // Every instance of a polyphonic processor reads the same messages
     buf.clear();
 
     // The graph runs the node once per slice of the buffer with the same port
@@ -287,9 +402,16 @@ struct process_before_run
     const int64_t last_frame
         = std::max<int64_t>(self.tick_buffer_size, int64_t(start) + frames) - 1;
 
-    const auto add = [&](const ossia::value& val, int64_t t) {
-      auto& tv = buf.emplace_back(timed_type{.value = {}, .frame = int(t - start)});
-      update_value(self, impl, ctrl, val, tv.value, avnd::field_index<Idx>{});
+    const auto add = [&](const ossia::value& val, int64_t t, bool replace = false) {
+      ossia::value scalar;
+      auto* v = select<Field>(val, scalar);
+      if(!v)
+        return;
+      timed_value(ctrl, *v, avnd::field_index<Idx>{}, [&]() -> auto& {
+        if(replace)
+          buf.pop_back();
+        return buf.emplace_back(timed_type{.value = {}, .frame = int(t - start)}).value;
+      });
     };
 
     int dropped = 0;
@@ -315,10 +437,7 @@ struct process_before_run
     }
 
     if(latest && !buf.empty())
-    {
-      buf.pop_back();
-      add(*latest, latest_frame);
-    }
+      add(*latest, latest_frame, true);
 
     if constexpr(requires { ctrl.dropped = dropped; })
       ctrl.dropped = dropped;
@@ -349,8 +468,24 @@ struct process_before_run
     {
       if(ts >= start && ts < start + frames)
       {
-        update_value(
-            self, impl, ctrl, val, ctrl.values[ts - start], avnd::field_index<Idx>{});
+        // Do not insert a default false event on a failed conversion.
+        ossia::value scalar;
+        if(auto* v = select<Field>(val, scalar))
+        {
+          if constexpr(momentary_bool_port<Field> && !avnd::enum_ish_parameter<Field>)
+          {
+            bool on{};
+            if(oscr::from_ossia_value(*v, on))
+            {
+              ctrl.values[ts - start] = on;
+              if_possible(ctrl.update(impl));
+            }
+          }
+          else
+            timed_value(ctrl, *v, avnd::field_index<Idx>{}, [&]() -> auto& {
+              return ctrl.values[ts - start];
+            });
+        }
       }
     }
   }
@@ -726,5 +861,4 @@ struct process_before_run
       Field& ctrl, ossia::geometry_outlet& port, avnd::field_index<Idx>) const noexcept
       = delete;
 };
-
 }

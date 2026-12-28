@@ -21,7 +21,7 @@ struct Scatter
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Grid", halp::range{0.001, 4., 0.125}, halp::bar_sync::pulse>
         grid;
@@ -60,7 +60,7 @@ struct Scatter
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::timed_callback<"Repeat"> repeat;
     halp::val_port<"Frozen", bool> frozen;
@@ -155,7 +155,7 @@ struct Scatter
   {
     if(seed != inputs.seed.value)
       reset();
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       if(frame == length)
       {
         length = tape.duration(inputs.grid);
@@ -211,8 +211,7 @@ struct Scatter
       }
       outputs.position.value
           = slice.size ? position / slice.size : double(frame) / length;
-      for(int c = 0; c < channels; ++c)
-        emit(c, slice.size ? tape.read(slice, position, c, speed) : inputs.audio[c][i]);
+      emit(slice.size ? tape.read(slice, position, speed) : inputs.audio[i]);
       if(slice.size)
         position = rhythm::wrap(position + speed, slice.size);
       ++frame;

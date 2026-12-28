@@ -529,6 +529,14 @@ struct setup_inlets
     inlets.push_back(std::addressof(port));
 
     setup_value_port::setup_port<Field>(*port);
+    // A typed source would otherwise stringify an entire list, narrow a
+    // grid to two components or reduce a vector to its first scalar before
+    // we can select the voice. Retain declared units and range mapping.
+    using processor = typename Exec_T::processor_type;
+    if constexpr(voice_scalar<processor, Field> || avnd::time_control_port<Field>
+                 || avnd::grid_parameter<Field> || avnd::enum_ish_parameter<Field>)
+      if(port->type.template target<ossia::val_type>())
+        port->type = ossia::complex_type{};
   }
 
   template <std::size_t Idx, typename Field, typename OssiaPortType>

@@ -19,7 +19,7 @@ struct BeatJuggler
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Grid", halp::range{0.001, 2., 0.125}, halp::bar_sync::pulse>
         grid;
@@ -64,7 +64,7 @@ struct BeatJuggler
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Position", float> position;
     halp::val_port<"Index", int> index;
     halp::timed_callback<"Repeat"> repeat;
@@ -216,11 +216,10 @@ struct BeatJuggler
     pads(-1);
     const double speed = rhythm::bounded(inputs.speed.value, .25, 4., 1.)
                          * (inputs.reverse.value ? -1. : 1.);
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       if(clearing)
       {
-        for(int c = 0; c < channels; ++c)
-          emit(c, inputs.audio[c][i]);
+        emit(inputs.audio[i]);
         return;
       }
       const int grid = grid_length();
@@ -231,8 +230,7 @@ struct BeatJuggler
         if(outputs.available.value < next)
         {
           outputs.index.value = 0;
-          for(int c = 0; c < channels; ++c)
-            emit(c, inputs.audio[c][i]);
+          emit(inputs.audio[i]);
           return;
         }
         selected = next;
@@ -253,17 +251,14 @@ struct BeatJuggler
       }
       // Cache one frame per tick of the first pass. The live recording keeps
       // advancing so even after a long hold another pad can pick a fresh beat.
-      for(int c = 0; c < channels; ++c)
       {
-        auto& sample = tape.history[tape.ring + frame][c];
+        auto& sample = tape.history[tape.ring + frame];
         if(copying)
-          sample = tape.read(source, frame, c);
+          sample = tape.read(source, frame);
         // The first pass can address the source directly while the cache
         // fills. Afterward read only the cache, even when crossing a wrap.
-        emit(
-            c,
-            tape.read(
-                copying ? source : rhythm::Slice{tape.ring, length}, cursor, c, speed));
+        emit(tape.read(
+            copying ? source : rhythm::Slice{tape.ring, length}, cursor, speed));
       }
       cursor = rhythm::wrap(cursor + speed, length);
       if(++frame == length)

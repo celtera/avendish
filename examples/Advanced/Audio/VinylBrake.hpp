@@ -17,7 +17,7 @@ struct VinylBrake
 
   struct ins
   {
-    rhythm::Audio audio;
+    rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Brake", halp::range{0.001, 4., 0.8}> brake;
     halp::hslider_f32<"Inertia", halp::range{0., 1., 0.6}> inertia;
@@ -36,7 +36,7 @@ struct VinylBrake
   } inputs;
   struct
   {
-    halp::mimic_audio_bus<"Output", &ins::audio> audio;
+    rhythm::Output audio{};
     halp::val_port<"Speed", float> speed;
     halp::timed_callback<"Finished"> finished;
     halp::val_port<"Capacity", float> capacity;
@@ -87,20 +87,17 @@ struct VinylBrake
                                ? std::clamp(inputs.inertia.value, 0.f, 1.f)
                                : 0.;
     const double up = 1. / rhythm::frames(inputs.restart, tape.history.rate);
-    tape.render(*this, t, [&](int i, int channels, auto emit) {
+    tape.render(*this, t, [&](int i, auto emit) {
       motor.braking = rhythm::switched(inputs.stop, i, motor.braking);
       const double phase = motor.phase;
       // A heavy platter retains more of its angular velocity early in the stop.
       const double speed = 1. - std::lerp(phase, phase * phase * phase, inertia);
       motor.report(outputs, i, speed);
-      for(int c = 0; c < channels; ++c)
       {
-        const double wet = tape.delay(motor.lag, c);
+        const double wet = tape.delay(motor.lag);
         emit(
-            c,
             speed
-                * (motor.braking ? wet
-                                 : std::lerp(wet, inputs.audio[c][i], speed * speed)));
+            * (motor.braking ? wet : std::lerp(wet, inputs.audio[i], speed * speed)));
       }
       motor.advance(speed, increment, up, tape.history.capacity);
     });

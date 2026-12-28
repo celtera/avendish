@@ -156,11 +156,11 @@ TEST_CASE("CLAP: a timed bypass preserves the earlier samples", "[params]")
   const clap_plugin* plugin = fx.get();
   REQUIRE(plugin->activate(plugin, 48000, 1, 64));
   REQUIRE(plugin->start_processing(plugin));
-  fx->effect.effect.inputs.fade.value = 0.;
-  double ramp[]{1,2,3,4,5,6}, out[6]{}, right[6]{};
-  double* src[]{ramp,ramp};
-  double* dst[]{out,right};
-  clap_audio_buffer in{.data64=src,.channel_count=2}, result{.data64=dst,.channel_count=2};
+  fx->effect.effect.front().inputs.fade.value = 0.;
+  double ramp[]{1,2,3,4,5,6}, out[6]{};
+  double* src[]{ramp};
+  double* dst[]{out};
+  clap_audio_buffer in{.data64=src,.channel_count=1}, result{.data64=dst,.channel_count=1};
   event_list events(1,0.);
   events.ev.header.time=3;
   clap_process block{.frames_count=6,.audio_inputs=&in,.audio_outputs=&result,.audio_inputs_count=1,.audio_outputs_count=1,.in_events=&events.in,.out_events=&events.out};
@@ -176,23 +176,23 @@ TEST_CASE("CLAP: a timed bypass preserves the earlier samples", "[params]")
   plugin->deactivate(plugin);
 }
 
-TEST_CASE("CLAP: independent dynamic main and carrier inputs", "[params]")
+TEST_CASE("CLAP: independent mono main and carrier inputs", "[params]")
 {
   auto fx = std::make_unique<avnd_clap::SimpleAudioEffect<ao::Modulator>>(&fake_host);
   const clap_plugin* plugin=fx.get();
   REQUIRE(plugin->activate(plugin,48000,1,64));
   REQUIRE(plugin->start_processing(plugin));
-  double ramp[]{1,2,3}, mod[]{-1,.25,.5}, left[3]{},right[3]{};
-  double* main[]{ramp,ramp};
-  double* carrier[]{mod,ramp};
-  double* dst[]{left,right};
-  clap_audio_buffer in[]{{.data64=main,.channel_count=2},{.data64=carrier,.channel_count=2}}, result{.data64=dst,.channel_count=2};
+  double ramp[]{1,2,3}, mod[]{-1,.25,.5}, left[3]{};
+  double* main[]{ramp};
+  double* carrier[]{mod};
+  double* dst[]{left};
+  clap_audio_buffer in[]{{.data64=main,.channel_count=1},{.data64=carrier,.channel_count=1}}, result{.data64=dst,.channel_count=1};
   event_list events(14,3.);
   clap_process block{.frames_count=3,.audio_inputs=in,.audio_outputs=&result,.audio_inputs_count=2,.audio_outputs_count=1,.in_events=&events.in,.out_events=&events.out};
   plugin->process(plugin,&block);
   CHECK(left[0]==-1.);
   CHECK(left[1]==.5);
-  CHECK(right[2]==9.);
+  CHECK(left[2]==1.5);
   plugin->stop_processing(plugin);
   plugin->deactivate(plugin);
 }
@@ -203,8 +203,8 @@ TEST_CASE("CLAP: a full block of impulse events restarts at every sample", "[par
   const clap_plugin* plugin = fx.get();
   REQUIRE(plugin->activate(plugin, 48000, 1, 64));
   REQUIRE(plugin->start_processing(plugin));
-  fx->effect.effect.inputs.fade.value = 0.;
-  double ramp[64]{}, left[64]{}, right[64]{};
+  fx->effect.effect.front().inputs.fade.value = 0.;
+  double ramp[64]{}, left[64]{};
   std::array<clap_event_param_value, 64> events{};
   event_list trigger(4, 1.);
   for(int i = 0; i < 64; i++)
@@ -218,10 +218,10 @@ TEST_CASE("CLAP: a full block of impulse events restarts at every sample", "[par
   }, .get = [](const clap_input_events* in, uint32_t i) -> const clap_event_header* {
     return &static_cast<clap_event_param_value*>(in->ctx)[i].header;
   }};
-  double* src[]{ramp, ramp};
-  double* dst[]{left, right};
-  clap_audio_buffer in{.data64 = src, .channel_count = 2},
-      out{.data64 = dst, .channel_count = 2};
+  double* src[]{ramp};
+  double* dst[]{left};
+  clap_audio_buffer in{.data64 = src, .channel_count = 1},
+      out{.data64 = dst, .channel_count = 1};
   clap_process block{
       .frames_count = 64,
       .audio_inputs = &in,
@@ -230,10 +230,10 @@ TEST_CASE("CLAP: a full block of impulse events restarts at every sample", "[par
       .audio_outputs_count = 1,
       .in_events = &input,
       .out_events = &trigger.out};
-  const auto capacity = fx->effect.effect.inputs.trigger.values.capacity();
+  const auto capacity = fx->effect.effect.front().inputs.trigger.values.capacity();
   REQUIRE(capacity >= 64);
   plugin->process(plugin, &block);
-  CHECK(fx->effect.effect.inputs.trigger.values.capacity() == capacity);
+  CHECK(fx->effect.effect.front().inputs.trigger.values.capacity() == capacity);
   for(int i = 0; i < 64; i++)
     CHECK(left[i] == ramp[i]);
   input.size = [](const clap_input_events*) { return 0u; };
@@ -252,17 +252,17 @@ TEST_CASE("CLAP: launch at the host beat only in All input mode", "[params][grid
   const clap_plugin* plugin = fx.get();
   REQUIRE(plugin->activate(plugin, 32768, 1, 16));
   REQUIRE(plugin->start_processing(plugin));
-  auto& inputs = fx->effect.effect.inputs;
+  auto& inputs = fx->effect.effect.front().inputs;
   inputs.fade.value = 0.;
   fx->process_param(event_list(9, all ? 1. : 0.).ev);
   CHECK(inputs.scope.value == (all ? inputs.scope.All : inputs.scope.GUI));
-  double ramp[16], left[16]{}, right[16]{};
+  double ramp[16], left[16]{};
   for(int i = 0; i < 16; ++i)
     ramp[i] = i + 1;
-  double* src[]{ramp, ramp};
-  double* dst[]{left, right};
-  clap_audio_buffer in{.data64 = src, .channel_count = 2};
-  clap_audio_buffer out{.data64 = dst, .channel_count = 2};
+  double* src[]{ramp};
+  double* dst[]{left};
+  clap_audio_buffer in{.data64 = src, .channel_count = 1};
+  clap_audio_buffer out{.data64 = dst, .channel_count = 1};
   event_list events(4, 1.);
   events.ev.header.time = 2;
   clap_event_transport transport{};
@@ -283,7 +283,7 @@ TEST_CASE("CLAP: launch at the host beat only in All input mode", "[params][grid
       .out_events = &events.out};
   plugin->process(plugin, &block);
   CHECK(left[2] == (delayed ? 2. : 3.));
-  CHECK(right[8] == (delayed ? 9. : 6.));
+  CHECK(left[8] == (delayed ? 9. : 6.));
   plugin->stop_processing(plugin);
   plugin->deactivate(plugin);
 }
