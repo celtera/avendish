@@ -47,11 +47,26 @@ static constexpr inline void init_controls_impl(F& state, T& ctl)
   if constexpr(avnd::has_range<T>)
   {
     static_constexpr auto c = avnd::get_range<T>();
-    // clang-format off
-        if_possible(ctl.value = c.values[c.init].second) // For {string,value} enums
-            else if_possible(ctl.value = c.values[c.init])   // For string enums
-            else if_possible(ctl.value = c.init);            // Default case
-    // clang-format on
+    if constexpr(string_choice_parameter<T>)
+    {
+      // A name is already the stored value, even if not in the static list.
+      if constexpr(parameter_with_values_range<T>)
+      {
+        using choices = string_choices<T>;
+        ctl.value = choices::value(choices::index(c.init));
+      }
+      else
+        if_possible(ctl.value = c.init);
+    }
+    else
+    {
+      if constexpr(requires { ctl.value = c.values[c.init].second; })
+        ctl.value = c.values[c.init].second;
+      else if constexpr(requires { ctl.value = c.values[c.init]; })
+        ctl.value = c.values[c.init];
+      else
+        if_possible(ctl.value = c.init);
+    }
   }
 
   update_if_holding_value(state, ctl);
@@ -95,21 +110,29 @@ template <typename T, typename V>
   requires(std::floating_point<V> || std::integral<V>)
 static constexpr void apply_control(T& ctl, V v)
 {
-  // Apply the value
-  ctl.value = static_cast<decltype(T::value)>(v);
-
-  // Clamp
-  if constexpr(avnd::parameter_with_minmax_range<T>)
+  if constexpr(string_choice_parameter<T>)
   {
-    static_constexpr auto c = avnd::get_range<T>();
-    if(ctl.value < c.min)
-      ctl.value = c.min;
-    else if(ctl.value > c.max)
-      ctl.value = c.max;
+    using choices = string_choices<T>;
+    ctl.value = choices::value(choices::plain_index(v));
   }
-  else if constexpr(avnd::parameter_with_values_range<T>)
+  else
   {
-    ctl.value = range_value<T>(closest_value_index<T>(ctl.value));
+    // Apply the value
+    ctl.value = static_cast<decltype(T::value)>(v);
+
+    // Clamp
+    if constexpr(avnd::parameter_with_minmax_range<T>)
+    {
+      static_constexpr auto c = avnd::get_range<T>();
+      if(ctl.value < c.min)
+        ctl.value = c.min;
+      else if(ctl.value > c.max)
+        ctl.value = c.max;
+    }
+    else if constexpr(avnd::parameter_with_values_range<T>)
+    {
+      ctl.value = range_value<T>(closest_value_index<T>(ctl.value));
+    }
   }
 }
 
@@ -210,7 +233,13 @@ static constexpr auto map_control_from_01(std::floating_point auto v)
 template <avnd::string_parameter T>
 static constexpr auto map_control_from_01(std::floating_point auto v)
 {
-  return decltype(T::value){};
+  if constexpr(string_choice_parameter<T>)
+  {
+    using choices = string_choices<T>;
+    return decltype(T::value)(choices::value(choices::normalized_index(v)));
+  }
+  else
+    return decltype(T::value){};
 }
 
 template <avnd::bool_parameter T>
@@ -283,9 +312,13 @@ static constexpr auto map_control_to_01(const auto& value)
 template <avnd::string_parameter T>
 static constexpr auto map_control_to_01(const auto& value)
 {
-  double v{};
-  // TODO if we have a range, use it. Otherwise.. ?
-  return v;
+  if constexpr(string_choice_parameter<T>)
+  {
+    using choices = string_choices<T>;
+    return map_index_to_01<choices::count>(choices::index(value));
+  }
+  else
+    return 0.;
 }
 
 template <avnd::bool_parameter T>

@@ -6,8 +6,11 @@
 #include <avnd/introspection/range.hpp>
 #include <avnd/introspection/widgets.hpp>
 #include <avnd/wrappers/effect_container.hpp>
+#include <algorithm>
+#include <cassert>
 #include <cmath>
 #include <halp/polyfill.hpp>
+#include <string_view>
 
 namespace avnd
 {
@@ -24,6 +27,60 @@ static constexpr double map_index_to_01(std::integral auto v)
   static_assert(N > 0);
   return (v + 0.5) / N;
 }
+
+// Unlike parameter_with_values_range, a string selector can declare its
+// initial value by name instead of by index. Only the static choices are
+// available to numeric hosts, never a binding's runtime item list.
+template <typename T>
+concept string_choice_parameter = string_parameter<T> && requires {
+  requires std::size(get_range<T>().values) > 0;
+} && (requires {
+  { get_range<T>().values[0].second } -> std::convertible_to<std::string_view>;
+} || requires {
+  { get_range<T>().values[0] } -> std::convertible_to<std::string_view>;
+});
+
+template <string_choice_parameter T>
+struct string_choices
+{
+  static constexpr auto range = get_range<T>();
+  static constexpr int count = std::size(range.values);
+
+  static constexpr const auto& value(int index)
+  {
+    if constexpr(requires { range.values[0].second; })
+      return range.values[index].second;
+    else
+      return range.values[index];
+  }
+
+  static constexpr int index(std::string_view name)
+  {
+    for(int i = 0; i < count; ++i)
+      if(name == value(i))
+        return i;
+    return 0;
+  }
+
+  static constexpr int index(integer_or_enum auto init)
+  {
+    return std::clamp(static_cast<int>(init), 0, count - 1);
+  }
+
+  static constexpr int plain_index(double v)
+  {
+    if(!(v > 0.))
+      return 0;
+    if(v >= count - 1)
+      return count - 1;
+    return int(std::round(v));
+  }
+
+  static constexpr int normalized_index(double v)
+  {
+    return plain_index(v * (count - 1));
+  }
+};
 
 template <avnd::parameter_with_values_range T>
 static constexpr int closest_value_index(const auto& value)

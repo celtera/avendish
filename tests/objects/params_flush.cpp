@@ -5,8 +5,11 @@
 // visible through get_value afterwards.
 
 #include <avnd/binding/clap/audio_effect.hpp>
+#include <halp/dynamic_combobox.hpp>
 
 #include <catch2/catch_all.hpp>
+
+#include <string_view>
 
 namespace
 {
@@ -27,6 +30,7 @@ struct FlushFx
       };
       float value = 0.25f;
     } gain;
+    halp::dynamic_string_combobox<"Space", "sRGB - Texture"> space;
   } inputs;
   struct
   {
@@ -93,6 +97,19 @@ TEST_CASE("clap params: flush applies events on a deactivated plug-in", "[params
   double reported = 0.;
   REQUIRE(params->get_value(fx.get(), 0, &reported));
   REQUIRE(reported == Catch::Approx(0.75));
+
+  clap_param_info_t info{};
+  REQUIRE(params->get_info(fx.get(), 1, &info));
+  REQUIRE(info.default_value == 0.);
+  REQUIRE(info.max_value == 0.);
+  event_list choice{info.id, 0.};
+  params->flush(fx.get(), &choice.in, &choice.out);
+  REQUIRE(fx->effect.effect.inputs.space.value == "sRGB - Texture");
+  REQUIRE(params->get_value(fx.get(), info.id, &reported));
+  REQUIRE(reported == 0.);
+  char display[64]{};
+  REQUIRE(params->value_to_text(fx.get(), info.id, reported, display, sizeof(display)));
+  REQUIRE(std::string_view{display} == "sRGB - Texture");
 
   // Null lists are tolerated.
   params->flush(fx.get(), nullptr, nullptr);

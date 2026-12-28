@@ -4,6 +4,7 @@
 
 #include <avnd/introspection/widgets.hpp>
 #include <avnd/wrappers/avnd.hpp>
+#include <avnd/wrappers/ranges.hpp>
 #include <cmath>
 #include <halp/polyfill.hpp>
 
@@ -29,7 +30,13 @@ static constexpr auto map_control_from_double(std::floating_point auto v)
 template <avnd::string_parameter T>
 static constexpr auto map_control_from_double(std::floating_point auto v)
 {
-  return decltype(T::value){};
+  if constexpr(string_choice_parameter<T>)
+  {
+    using choices = string_choices<T>;
+    return decltype(T::value)(choices::value(choices::plain_index(v)));
+  }
+  else
+    return decltype(T::value){};
 }
 
 template <avnd::bool_parameter T>
@@ -71,9 +78,10 @@ static constexpr double map_control_to_double(const auto& value)
 template <avnd::string_parameter T>
 static constexpr auto map_control_to_double(const auto& value)
 {
-  double v{};
-  // TODO if we have a range, use it. Otherwise.. ?
-  return v;
+  if constexpr(string_choice_parameter<T>)
+    return double(string_choices<T>::index(value));
+  else
+    return 0.;
 }
 
 template <avnd::bool_parameter T>
