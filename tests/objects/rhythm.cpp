@@ -1,0 +1,1286 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+
+#include <avnd/wrappers/effect_container.hpp>
+#include <avnd/wrappers/prepare.hpp>
+#include <avnd/wrappers/process_adapter.hpp>
+#include <catch2/catch_all.hpp>
+#include <examples/Advanced/Audio/BeatJuggler.hpp>
+#include <examples/Advanced/Audio/BeatStretch.hpp>
+#include <examples/Advanced/Audio/BufferFreeze.hpp>
+#include <examples/Advanced/Audio/Gater.hpp>
+#include <examples/Advanced/Audio/HalfTime.hpp>
+#include <examples/Advanced/Audio/Modulator.hpp>
+#include <examples/Advanced/Audio/PitchRepeat.hpp>
+#include <examples/Advanced/Audio/Retrigger.hpp>
+#include <examples/Advanced/Audio/Reverser.hpp>
+#include <examples/Advanced/Audio/Scatter.hpp>
+#include <examples/Advanced/Audio/Scratch.hpp>
+#include <examples/Advanced/Audio/Shuffler.hpp>
+#include <examples/Advanced/Audio/TapeRewind.hpp>
+#include <examples/Advanced/Audio/TapeStop.hpp>
+#include <examples/Advanced/Audio/TimeShaper.hpp>
+#include <examples/Advanced/Audio/VinylBrake.hpp>
+
+#include <cstdint>
+#include <cstring>
+#include <type_traits>
+#include <vector>
+
+namespace
+{
+// A finite low-pass suppresses the upper harmonics of short test loops.
+// Compare at 1e-4 amplitude; exact identities are still tested at unison.
+void filtered(const std::vector<double>& actual, const std::vector<double>& expected)
+{
+  REQUIRE(actual.size() == expected.size());
+  for(std::size_t i = 0; i < actual.size(); ++i)
+    CHECK(actual[i] == Catch::Approx(expected[i]).margin(.0001));
+}
+
+// An increasing ramp gives each incoming sample an identity across callbacks.
+template <typename Effect>
+struct Host
+{
+  avnd::effect_container<Effect> instance;
+  avnd::process_adapter<Effect> adapter;
+  Effect& fx = instance.effect;
+  int clock{}, channels{};
+
+  Host(int n = 1, double rate = 1024.) { prepare(n, rate); }
+
+  void prepare(int n, double rate)
+  {
+    channels = n;
+    avnd::process_setup setup{
+        .input_channels = n,
+        .output_channels = n,
+        .frames_per_buffer = 512,
+        .rate = rate};
+    instance.init_channels(n, n);
+    // A flat host supplies the layout of all but the last dynamic input.
+    fx.inputs.audio.channels = n;
+    adapter.allocate_buffers(setup, double{});
+    avnd::prepare(instance, setup);
+    fx.inputs.fade.value = 0.; // Sample identity tests use hard cuts.
+  }
+
+  std::vector<double> run(int frames, int channel = 0, bool constant = false)
+  {
+    std::vector<std::vector<double>> in(channels, std::vector<double>(frames));
+    auto out = in;
+    std::vector<double*> src(channels), dst(channels);
+    for(int c = 0; c < channels; ++c)
+    {
+      for(int i = 0; i < frames; ++i)
+        in[c][i] = constant ? 1. : 1000. * c + 1 + clock + i;
+      src[c] = in[c].data();
+      dst[c] = out[c].data();
+    }
+    adapter.process(
+        instance, avnd::span<double*>{src.data(), src.size()},
+        avnd::span<double*>{dst.data(), dst.size()}, frames);
+    clock += frames;
+    fx.inputs.active.values.clear();
+    fx.inputs.trigger.values.clear();
+    if constexpr(requires { fx.inputs.slice.values.clear(); })
+      fx.inputs.slice.values.clear();
+    if constexpr(requires { fx.inputs.position.values.clear(); })
+      fx.inputs.position.values.clear();
+    return out[channel];
+  }
+};
+}
+
+TEST_CASE("Reverser starts forwards and does not duplicate turnarounds", "[rhythm]")
+{
+  Host<ao::Reverser> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 8.f / 1024;
+  p.a.value = .25f;
+  p.b.value = .75f;
+  REQUIRE(h.run(1) == std::vector<double>{1});
+  REQUIRE(h.run(13) == std::vector<double>{2, 3, 4, 5, 6, 5, 4, 3, 4, 5, 6, 5, 4});
+  p.a.value = p.b.value = 1.f;
+  REQUIRE(h.run(6).back() == 8.);
+  p.a.value = 1.f;
+  p.b.value = 0.f;
+  p.active.value = false;
+  REQUIRE(h.run(1)[0] == 21.);
+  p.active.value = true;
+  REQUIRE(h.run(10) == std::vector<double>{22, 23, 24, 25, 26, 27, 28, 29, 28, 27});
+}
+
+TEST_CASE(
+    "Retrigger starts at a timestamp, not the beginning of the audio block", "[rhythm]")
+{
+  Host<ao::Retrigger> h(2, 48000.);
+  auto& p = h.fx.inputs;
+  p.initial.value = p.final.value = .001f;
+  p.active.values[0] = false;
+  p.active.values[488] = true;
+  auto first = h.run(512, 1);
+  REQUIRE(first[487] == 1488.);
+  REQUIRE(first[488] == 1489.);
+  REQUIRE(first[511] == 1512.);
+  auto next = h.run(32, 1);
+  REQUIRE(next[23] == 1536.);
+  REQUIRE(next[24] == 1489.);
+  REQUIRE(next[31] == 1496.);
+}
+
+TEST_CASE("Retrigger varies the repeat frequency, not sample playback speed", "[rhythm]")
+{
+  Host<ao::Retrigger> h;
+  auto& p = h.fx.inputs;
+  p.initial.value = 4.f / 1024;
+  p.final.value = 2.f / 1024;
+  p.transition.value = 4.f / 1024;
+  p.decay.value = .5f;
+  REQUIRE(h.run(9) == std::vector<double>{1, 2, 3, 4, .5, 1, .25, .5, .125});
+  p.initial.value = 2.f / 1024;
+  p.final.value = 4.f / 1024;
+  p.decay.value = 0.f;
+  h.prepare(4, 1024.);
+  REQUIRE(
+      h.run(10, 3)
+      == std::vector<double>{
+          3010, 3011, 3012, 3010, 3011, 3012, 3010, 3011, 3012, 3013});
+}
+
+TEST_CASE(
+    "Gater follows the live input, wraps short patterns and smooths changes", "[rhythm]")
+{
+  Host<ao::Gater> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 2.f / 1024;
+  p.steps.value = 3;
+  p.levels.value[2] = .5f;
+  p.smoothing.value = 0.f;
+  REQUIRE(h.run(8) == std::vector<double>{1, 2, 0, 0, 2.5, 3, 7, 8});
+  p.smoothing.value = 2.f / 1024;
+  auto fade = h.run(2, 0, true);
+  REQUIRE(fade[0] == Catch::Approx(std::exp(-.5)));
+  REQUIRE(fade[1] == Catch::Approx(std::exp(-1.)));
+  p.steps.value = 1;
+  p.levels.value[0] = 0.f;
+  p.smoothing.value = 0.f;
+  p.mix.value = .25f;
+  REQUIRE(h.run(1)[0] == 8.25);
+}
+
+TEST_CASE(
+    "Modulator applies stereo phase, direct sine and input-dependent FM", "[rhythm]")
+{
+  Host<ao::Modulator> h(2);
+  auto& p = h.fx.inputs;
+  p.frequency.value = 256.f;
+  p.spread.value = 90.f;
+  REQUIRE(h.run(1, 1)[0] == Catch::Approx(1001.));
+  REQUIRE(h.run(1)[0] == Catch::Approx(2.));
+  REQUIRE(h.run(1, 1)[0] == Catch::Approx(-1003.));
+  p.depth.value = 0.f;
+  p.volume.value = .5f;
+  REQUIRE(h.run(1)[0] == Catch::Approx(3.5));
+  h.prepare(2, 1024.);
+  p.frequency.value = 128.f;
+  p.fm.value = 128.f;
+  p.attack.value = 0.f;
+  REQUIRE(h.run(2, 0, true)[1] == Catch::Approx(1.5));
+}
+
+TEST_CASE(
+    "Shuffler uses only recorded slices and retains a repeat across wraps", "[rhythm]")
+{
+  Host<ao::Shuffler> h(2);
+  auto& p = h.fx.inputs;
+  p.minimum.value = p.maximum.value = p.range.value = 4.f / 1024;
+  p.shuffle.value = p.repeat.value = p.reverse.value = 1.f;
+  REQUIRE(
+      h.run(12, 1)
+      == std::vector<double>{
+          1001, 1002, 1003, 1004, 1004, 1003, 1002, 1001, 1004, 1003, 1002, 1001});
+  for(int n = 0; n < 33; ++n)
+    h.run(512);
+  REQUIRE(h.run(4) == std::vector<double>{4, 3, 2, 1});
+  p.repeat.value = p.reverse.value = 0.f;
+  const int t = h.clock;
+  REQUIRE(h.run(4)[0] == t - 3.);
+  p.shuffle.value = 0.f;
+  REQUIRE(h.run(4)[0] == t + 5.);
+}
+
+TEST_CASE(
+    "Shuffling is repeatable across callback boundaries and varies by seed", "[rhythm]")
+{
+  auto render = [](int seed, int block) {
+    Host<ao::Shuffler> h;
+    auto& p = h.fx.inputs;
+    p.minimum.value = .015625f;
+    p.maximum.value = .0078125f;
+    p.seed.value = seed;
+    std::vector<double> result;
+    result.reserve(512);
+    for(int i = 0; i < 512; i += block)
+    {
+      const auto buffer = h.run(block);
+      result.insert(result.end(), buffer.begin(), buffer.end());
+    }
+    return result;
+  };
+  REQUIRE(render(82, 1) == render(82, 512));
+  REQUIRE(render(82, 64) != render(83, 64));
+}
+
+TEMPLATE_TEST_CASE(
+    "Capture restarts cleanly on a repatch or a new activation", "[rhythm]",
+    ao::Reverser, ao::Retrigger, ao::Shuffler)
+{
+  Host<TestType> h;
+  auto& p = h.fx.inputs;
+  const auto* pool = h.fx.tape.history.data.data();
+  if constexpr(std::is_same_v<TestType, ao::Shuffler>)
+  {
+    p.shuffle.value = 1.f;
+    p.repeat.value = 1.f;
+  }
+  // Default capture and slice lengths are 128 frames at this rate.
+  REQUIRE(h.run(256).back() != 256.);
+  h.prepare(6, 1024.);
+  REQUIRE(h.fx.tape.history.data.data() == pool);
+  REQUIRE(h.run(1, 5)[0] == 5257.);
+  REQUIRE(h.run(255, 5).back() != 5512.);
+  p.active.values[2] = false;
+  p.active.values[6] = true;
+  const auto block = h.run(135, 5);
+  REQUIRE(block[2] == 5515.);
+  REQUIRE(block[6] == 5519.);
+  REQUIRE(block[133] == 5646.);
+  REQUIRE(block[134] != 5647.);
+}
+
+TEST_CASE("Fractional gate periods carry across callbacks", "[rhythm]")
+{
+  Host<ao::Gater> h(1, 44100.);
+  auto& p = h.fx.inputs;
+  p.smoothing.value = 0.f;
+  p.time.value = 1.f / 128; // 344.53125 frames
+  for(int n = 0; n < 21; ++n)
+    h.run(512);
+  const auto edge = h.run(512);
+  // Exactly 32 steps have elapsed after 11025 frames.
+  REQUIRE(edge[11024 - 21 * 512] == 0.);
+  REQUIRE(edge[11025 - 21 * 512] == 11026.);
+}
+
+TEST_CASE("Tape stop decelerates, stops and spins up to live sound", "[rhythm]")
+{
+  Host<ao::TapeStop> h;
+  auto& p = h.fx.inputs;
+  p.down.value = p.up.value = 4.f / 1024;
+  REQUIRE(h.run(6) == std::vector<double>{1, 2, 2.75, 3.25, 0, 0});
+  p.brake.value = false;
+  auto release = h.run(6);
+  REQUIRE(release[0] == 0.);
+  REQUIRE(release[1] > 7.);
+  REQUIRE(release[1] < 8.);
+  REQUIRE(release[4] == 11.);
+  REQUIRE(release[5] == 12.);
+}
+
+TEST_CASE("Vinyl brake inertia retains speed early in the stop", "[rhythm]")
+{
+  Host<ao::VinylBrake> h;
+  h.fx.inputs.brake.value = 4.f / 1024;
+  h.fx.inputs.inertia.value = 1.f;
+  auto brake = h.run(6);
+  REQUIRE(brake[0] == 1.);
+  REQUIRE(brake[1] == 2. * (1. - 1. / 64));
+  REQUIRE(brake[2] == (3. - 1. / 64) * .875);
+  REQUIRE(brake[4] == 0.);
+  REQUIRE(brake[5] == 0.);
+}
+
+TEST_CASE(
+    "Half Time reads half frames from the trigger, not the block boundary", "[rhythm]")
+{
+  Host<ao::HalfTime> h(2, 48000.);
+  auto& p = h.fx.inputs;
+  p.time.value = .001f;
+  p.active.values[0] = false;
+  p.active.values[488] = true;
+  const auto a = h.run(512, 1);
+  REQUIRE(a[487] == 1488.);
+  REQUIRE(a[488] == 1489.);
+  REQUIRE(a[511] == 1500.5);
+  const auto b = h.run(26, 1);
+  REQUIRE(b[0] == 1501.);
+  REQUIRE(b[23] == 1512.5);
+  REQUIRE(b[24] == 1537.);
+  REQUIRE(b[25] == 1537.5);
+}
+
+TEST_CASE("Beat Stretch overlaps unpitched grains and resets on the beat", "[rhythm]")
+{
+  Host<ao::BeatStretch> h;
+  auto& p = h.fx.inputs;
+  p.grain.value = 8.f / 1024;
+  p.beat.value = 16.f / 1024;
+  const auto a = h.run(20);
+  REQUIRE(a[4] == 5.);
+  REQUIRE(a[6] == 6.);
+  REQUIRE(a[8] == 7.);
+  REQUIRE(a[12] == 9.);
+  REQUIRE(a[16] == 17.);
+  // The preceding ramp is still present in the overlapping grain until the next beat.
+  const auto tail = h.run(12, 0, true);
+  REQUIRE(tail[1] == 3.96875);
+  REQUIRE(h.run(128, 0, true) == std::vector<double>(128, 1.));
+  p.stretch.value = 1.f;
+  auto unity = h.run(32);
+  REQUIRE(unity[31] == h.clock);
+}
+
+TEST_CASE("Time Shaper plays a drawn curve from the preceding cycle", "[rhythm]")
+{
+  Host<ao::TimeShaper> h;
+  auto& p = h.fx.inputs;
+  p.cycle.value = 5.f / 1024;
+  REQUIRE(h.run(5) == std::vector<double>{1, 2, 3, 4, 5});
+  p.shape.value.push_back({0.f, .5f, [](float x) { return x; }});
+  p.shape.value.push_back({.5f, 1.f, [](float x) { return 1.f - x; }});
+  filtered(h.run(5), {1, 3, 3.97779, 3, 2.02221});
+  p.shape.value.clear();
+  p.reverse.value = true;
+  REQUIRE(h.run(5) == std::vector<double>{10, 9, 8, 7, 6});
+  p.reverse.value = false;
+  REQUIRE(h.run(5) == std::vector<double>{11, 12, 13, 14, 15});
+}
+
+TEST_CASE("Beat Juggler holds one beat but keeps new pad choices live", "[rhythm]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  p.grid.value = 4.f / 1024;
+  REQUIRE(h.run(12) == std::vector<double>{1, 2, 3, 4, 1, 2, 3, 4, 1, 2, 3, 4});
+  p.slice.values[2] = 2;
+  p.slice.values[5] = 1;
+  REQUIRE(h.run(10) == std::vector<double>{1, 2, 7, 8, 9, 14, 15, 16, 17, 14});
+  for(int n = 0; n < 34; ++n)
+    h.run(512);
+  REQUIRE(h.run(4) == std::vector<double>{15, 16, 17, 14});
+  p.slice.value = 2;
+  const auto clock = h.clock;
+  REQUIRE(h.run(1)[0] == clock - 7.);
+}
+
+TEST_CASE(
+    "Scratch follows hand movement at the event and mutes a stationary needle",
+    "[rhythm]")
+{
+  Host<ao::Scratch> h;
+  auto& p = h.fx.inputs;
+  p.touch.value = true;
+  p.time.value = 5.f / 1024;
+  p.glide.value = 4.f / 1024;
+  p.active.values[0] = false;
+  p.active.values[5] = true;
+  p.position.values[6] = 1.f;
+  p.position.values[10] = 0.f;
+  REQUIRE(h.run(15) == std::vector<double>{1, 2, 3, 4, 5, 0, 2, 3, 4, 5, 4, 3, 2, 1, 0});
+}
+
+TEST_CASE(
+    "Rewind accelerates backwards to the beginning of recorded history", "[rhythm]")
+{
+  Host<ao::TapeRewind> h;
+  auto& p = h.fx.inputs;
+  p.range.value = 8.f / 1024;
+  p.end.value = p.end.Silence;
+  p.ramp.value = 3.f / 1024;
+  p.speed.value = 4.f;
+  filtered(h.run(14), {1, 2, 3, 4, 5, 6, 7, 8, 8, 7.12175, 5.49841, 3.99890, 0, 0});
+}
+
+TEST_CASE(
+    "Buffer Freeze grabs the preceding slice and recaptures after release", "[rhythm]")
+{
+  Host<ao::BufferFreeze> h(2);
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  p.speed.value = -.5f;
+  p.active.values[0] = false;
+  p.active.values[8] = true;
+  const auto block = h.run(9, 1);
+  REQUIRE(block[8] == 1008.);
+  REQUIRE(h.run(8) == std::vector<double>{7.5, 7, 6.5, 6, 5.5, 5, 6.5, 8});
+  p.speed.value = 1.f;
+  p.hold.values[0] = false;
+  p.hold.values[4] = true;
+  p.active.values[0] = false;
+  p.active.values[4] = true;
+  REQUIRE(h.run(10) == std::vector<double>{18, 19, 20, 21, 18, 19, 20, 21, 18, 19});
+}
+
+TEST_CASE("Pitch Repeat transposes in semitones, not by changing the grid", "[rhythm]")
+{
+  Host<ao::PitchRepeat> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  p.semitones.value = 12.f;
+  p.steps.value = 3;
+  filtered(
+      h.run(16),
+      {1, 2, 3, 4, 2.29244, 2.70756, 2.29244, 2.70756, 2.5, 2.5, 2.5, 2.5, 1, 2, 3, 4});
+  p.semitones.value = -12.f;
+  REQUIRE(h.run(4) == std::vector<double>{1, 1.5, 2, 2.5});
+}
+
+TEST_CASE(
+    "Scatter combines repeat, reverse and transposition on a single grid", "[rhythm]")
+{
+  Host<ao::Scatter> h;
+  auto& p = h.fx.inputs;
+  p.grid.value = 8.f / 1024;
+  p.chance.value = p.reverse.value = p.pitch.value = p.repeat.value = 1.f;
+  p.semitones.value = 12.f;
+  REQUIRE(h.run(8) == std::vector<double>{1, 2, 3, 4, 5, 6, 7, 8});
+  filtered(
+      h.run(8),
+      {2.70756, 2.29244, 2.70756, 2.29244, 2.70756, 2.29244, 2.70756, 2.29244});
+  p.chance.value = 0.f;
+  REQUIRE(h.run(8) == std::vector<double>{17, 18, 19, 20, 21, 22, 23, 24});
+}
+
+TEST_CASE("Scatter seed is independent of buffer partitioning", "[rhythm]")
+{
+  const auto play = [](int seed, int block) {
+    Host<ao::Scatter> h;
+    h.fx.inputs.seed.value = seed;
+    h.fx.inputs.grid.value = 8.f / 1024;
+    std::vector<double> samples;
+    samples.reserve(512);
+    for(int i = 0; i < 512; i += block)
+    {
+      auto b = h.run(block);
+      samples.insert(samples.end(), b.begin(), b.end());
+    }
+    return samples;
+  };
+  REQUIRE(play(1, 1) == play(1, 512));
+  REQUIRE(play(1, 64) != play(2, 64));
+}
+
+TEMPLATE_TEST_CASE(
+    "Live tape bypass, reactivation and repatching never leak old channels", "[rhythm]",
+    ao::BeatJuggler, ao::TapeStop, ao::TimeShaper, ao::BeatStretch, ao::HalfTime,
+    ao::Scratch, ao::Scatter, ao::PitchRepeat, ao::TapeRewind, ao::VinylBrake,
+    ao::BufferFreeze)
+{
+  Host<TestType> h;
+  auto& p = h.fx.inputs;
+  const auto* pool = h.fx.tape.history.data.data();
+  for(int i = 0; i < 4; i++)
+    h.run(512);
+  p.active.value = false;
+  REQUIRE(h.run(1)[0] == 2049.);
+  h.prepare(6, 1024.);
+  REQUIRE(h.fx.tape.history.data.data() == pool);
+  p.active.value = true;
+  REQUIRE(h.run(1, 5)[0] == 7050.);
+  p.mix.value = 0.f;
+  REQUIRE(h.run(512, 5).back() == 7562.);
+}
+
+TEST_CASE(
+    "A one-frame slice wraps safely even when pitch skips multiple cycles", "[rhythm]")
+{
+  Host<ao::Scatter> h(2, 1000.);
+  auto& p = h.fx.inputs;
+  p.grid.value = .001f;
+  p.chance.value = p.reverse.value = p.pitch.value = p.repeat.value = 1.f;
+  p.semitones.value = 24.f;
+  REQUIRE(h.run(6, 1) == std::vector<double>{1001, 1001, 1002, 1003, 1004, 1005});
+}
+
+TEST_CASE("A reverse window crossing the ring boundary stays in order", "[rhythm]")
+{
+  Host<ao::TimeShaper> h(2);
+  auto& p = h.fx.inputs;
+  p.cycle.value = 5.f / 1024;
+  p.reverse.value = true;
+  p.active.value = false;
+  for(int n = 0; n < 32; ++n)
+    h.run(512);
+  h.run(2);
+  p.active.value = true;
+  REQUIRE(h.run(5, 1) == std::vector<double>{17386, 17385, 17384, 17383, 17382});
+}
+
+TEST_CASE("A nonfinite platter setting cannot poison the delay line", "[rhythm]")
+{
+  Host<ao::VinylBrake> h;
+  // Clang can drop a floating NaN assignment under -ffast-math.
+  const std::uint32_t nan = 0x7fc00000;
+  std::memcpy(&h.fx.inputs.inertia.value, &nan, sizeof(nan));
+  REQUIRE(halp::safe_isnan(h.fx.inputs.inertia.value));
+  h.fx.inputs.brake.value = 4.f / 1024;
+  REQUIRE(h.run(5) == std::vector<double>{1, 1.5, 1.375, .8125, 0});
+}
+
+TEST_CASE(
+    "Trigger restarts an already active half-time step at the cable timestamp",
+    "[rhythm]")
+{
+  Host<ao::HalfTime> h;
+  h.fx.inputs.trigger.values[3].emplace();
+  h.fx.inputs.trigger.values[6].emplace();
+  REQUIRE(h.run(9) == std::vector<double>{1, 1.5, 2, 4, 4.5, 5, 7, 7.5, 8});
+}
+
+TEST_CASE("Freeze armed at startup records a full attack", "[rhythm]")
+{
+  Host<ao::Retrigger> h;
+  auto& p = h.fx.inputs;
+  p.initial.value = p.final.value = 4.f / 1024;
+  p.freeze.value = true;
+  REQUIRE(h.run(9) == std::vector<double>{1, 2, 3, 4, 1, 2, 3, 4, 1});
+}
+
+TEST_CASE("A previous beat can reverse on the trigger sample", "[rhythm]")
+{
+  Host<ao::Reverser> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  p.mode.value = p.mode.Instant;
+  p.active.value = false;
+  h.run(6);
+  p.active.value = true;
+  REQUIRE(h.run(6) == std::vector<double>{6, 5, 4, 3, 6, 5});
+  p.mode.value = p.mode.Chunks;
+  p.trigger.values[0].emplace();
+  REQUIRE(h.run(8) == std::vector<double>{13, 14, 15, 16, 16, 15, 14, 13});
+}
+
+TEST_CASE(
+    "Finite repeats have separate pitch, envelope and return-to-live boundaries",
+    "[rhythm]")
+{
+  Host<ao::Retrigger> h;
+  auto& p = h.fx.inputs;
+  p.initial.value = p.final.value = 4.f / 1024;
+  p.repeats.value = 1;
+  p.pitch.value = 12;
+  p.decay.value = .5;
+  filtered(h.run(10), {1, 2, 3, 4, 1.14622, 1.35378, 1.14622, 1.35378, 9, 10});
+}
+
+TEST_CASE(
+    "Manual shuffling respects protected downbeats and relative slice indices",
+    "[rhythm]")
+{
+  Host<ao::Shuffler> h;
+  auto& p = h.fx.inputs;
+  p.mode.value = p.mode.Manual;
+  p.slice.value = 2;
+  p.steps.value = 2;
+  p.minimum.value = p.maximum.value = 2.f / 1024;
+  p.reverse.value = 0;
+  p.protect.value[0] = true;
+  REQUIRE(h.run(10) == std::vector<double>{1, 2, 1, 2, 5, 6, 3, 4, 9, 10});
+}
+
+TEST_CASE(
+    "Musical shuffling chooses weighted divisions not arbitrary sample lengths",
+    "[rhythm]")
+{
+  Host<ao::Shuffler> h;
+  auto& p = h.fx.inputs;
+  p.minimum.value = 3.f / 1024;
+  p.maximum.value = 12.f / 1024;
+  p.timing.value = p.timing.Musical;
+  p.weights.value.fill(0);
+  p.weights.value[1] = 1;
+  h.run(1);
+  CHECK(h.fx.length == 6);
+  h.run(24);
+  CHECK(h.fx.length == 6);
+}
+
+TEST_CASE(
+    "Juggler pads restart the frozen bank, including the same pad twice", "[rhythm]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  p.grid.value = 4.f / 1024;
+  p.active.value = false;
+  h.run(9);
+  p.active.value = true;
+  p.freeze.value = true;
+  p.pad2.values[1].emplace();
+  p.pad2.values[3].emplace();
+  REQUIRE(h.run(7) == std::vector<double>{6, 2, 3, 2, 3, 4, 5});
+}
+
+TEST_CASE("Gater closes after the swung duty period", "[rhythm]")
+{
+  Host<ao::Gater> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  p.length.value = .5;
+  p.swing.value = .5;
+  p.smoothing.value = 0;
+  p.levels.value.fill(1);
+  REQUIRE(h.run(8, 0, true) == std::vector<double>{1, 1, 1, 0, 0, 0, 1, 0});
+}
+
+TEST_CASE("Zero-delay mapping is transparent on the first frame", "[rhythm]")
+{
+  Host<ao::TimeShaper> h;
+  auto& p = h.fx.inputs;
+  p.cycle.value = 4.f / 1024;
+  p.mapping.value = p.mapping.Delay;
+  p.manual.value = true;
+  p.position.value = 0;
+  REQUIRE(h.run(8) == std::vector<double>{1, 2, 3, 4, 5, 6, 7, 8});
+}
+
+TEST_CASE(
+    "Pitch pattern and repetition period are independent of capture length", "[rhythm]")
+{
+  Host<ao::PitchRepeat> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  p.period.value = 2.f / 1024;
+  p.pattern.value = true;
+  p.notes.value[1] = .75;
+  p.repeats.value = 2;
+  filtered(h.run(9), {1, 2, 3, 4, 1, 2, 2.29244, 2.70756, 9});
+}
+
+TEST_CASE("Fractional clock carries over a thousand subdivisions", "[rhythm]")
+{
+  ao::rhythm::Clock clock;
+  int total = 0;
+  for(int i = 0; i < 1000; ++i)
+    total += clock.next(44100. / 128, 44100);
+  CHECK(total == 344531);
+}
+
+TEST_CASE(
+    "A transport seek invalidates captured material and pending grid events", "[rhythm]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& fx = h.fx;
+  fx.inputs.grid.value = 2.f / 1024;
+  double src[]{1, 2, 3, 4}, dst[4]{};
+  double *a = src, *b = dst;
+  fx.inputs.audio.samples = &a;
+  fx.outputs.audio.samples = &b;
+  fx.outputs.audio.channels = 1;
+  halp::tick_musical t{};
+  t.frames = 4;
+  t.end_position_in_quarters = 1.;
+  fx(t);
+  REQUIRE(dst[3] == 2);
+  src[0] = 20;
+  src[1] = 30;
+  t.start_position_in_quarters = 4.;
+  t.end_position_in_quarters = 5.;
+  fx(t);
+  CHECK(dst[0] == 20);
+  CHECK(dst[1] == 30);
+  CHECK(dst[2] == 20);
+}
+
+TEST_CASE("Quantized impulse waits for its grid across callbacks", "[rhythm]")
+{
+  Host<ao::HalfTime> h;
+  auto& fx = h.fx;
+  fx.inputs.scope.value = ao::rhythm::Scope::All;
+  fx.inputs.quantize.value = halp::grid_value::note(.25);
+  double src[]{1, 2, 3}, dst[3]{};
+  double *a = src, *b = dst;
+  fx.inputs.audio.samples = &a;
+  fx.outputs.audio.samples = &b;
+  fx.outputs.audio.channels = 1;
+  halp::tick_musical t{};
+  t.frames = 3;
+  t.end_position_in_quarters = .75;
+  fx.inputs.trigger.values[2].emplace();
+  fx(t);
+  CHECK(dst[2] == 2);
+  fx.inputs.trigger.values.clear();
+  src[0] = 4;
+  src[1] = 5;
+  src[2] = 6;
+  t.start_position_in_quarters = .75;
+  t.end_position_in_quarters = 1.5;
+  fx(t);
+  CHECK(dst[0] == 2.5);
+  CHECK(dst[1] == 5);
+  CHECK(dst[2] == 5.5);
+}
+
+TEST_CASE("Reverse loop records a fresh attack instead of the previous beat", "[rhythm]")
+{
+  Host<ao::Reverser> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  p.active.value = false;
+  h.run(8);
+  p.mode.value = p.mode.Loop;
+  p.active.value = true;
+  REQUIRE(h.run(12) == std::vector<double>{9, 10, 11, 12, 12, 11, 10, 9, 12, 11, 10, 9});
+}
+
+TEST_CASE("Frozen selection cannot reach one frame before the bank", "[rhythm]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  p.grid.value = 4.f / 1024;
+  p.active.value = false;
+  h.run(7);
+  p.active.value = true;
+  p.freeze.value = true;
+  p.slice.value = 2;
+  h.run(1);
+  CHECK(h.fx.outputs.available.value == 1);
+}
+
+TEST_CASE("Retrigger shows a held slice even when bypassed", "[rhythm]")
+{
+  Host<ao::Retrigger> h;
+  ao::rhythm::Preview view;
+  h.fx.send_message = [&](auto p) { view = p; };
+  auto& p = h.fx.inputs;
+  p.initial.value = p.final.value = 4.f / 1024;
+  p.freeze.value = true;
+  CHECK(h.run(64).back() == 4.);
+  REQUIRE(view.status());
+  CHECK(std::string_view{view.status()} == "Source held");
+  p.active.value = false;
+  CHECK(h.run(64).back() == 128.);
+  REQUIRE(view.status());
+  CHECK(std::string_view{view.status()} == "Bypassed - source held");
+  CHECK(view.waveform.front() > 0.f);
+  p.active.value = true;
+  CHECK(h.run(64).front() == 1.);
+  p.freeze.value = false;
+  p.trigger.values[0].emplace();
+  CHECK(h.run(64).front() == 193.);
+  REQUIRE(view.status());
+  CHECK(std::string_view{view.status()} == "Repeating");
+}
+
+TEST_CASE("Retrigger restarts the held attack without recording over it", "[rhythm]")
+{
+  Host<ao::Retrigger> h;
+  auto& p = h.fx.inputs;
+  p.initial.value = p.final.value = 4.f / 1024;
+  p.freeze.value = true;
+  h.run(6);
+  p.trigger.values[0].emplace();
+  REQUIRE(h.run(4) == std::vector<double>{1, 2, 3, 4});
+}
+
+TEST_CASE(
+    "Trigger events saturate every frame without a lost or stale restart", "[rhythm]")
+{
+  Host<ao::HalfTime> h(2, 48000);
+  h.fx.inputs.trigger.values.reserve(512);
+  for(int i = 0; i < 512; ++i)
+    h.fx.inputs.trigger.values[i].emplace();
+  auto out = h.run(512, 1);
+  for(int i = 0; i < 512; ++i)
+    REQUIRE(out[i] == 1001 + i);
+  CHECK(h.run(1, 1)[0] == 1512.5);
+}
+
+TEST_CASE(
+    "Freeze overlaps the reflected tail without changing the loop period", "[rhythm]")
+{
+  Host<ao::BufferFreeze> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 6.f / 1024;
+  p.fade.value = 2.f / 1024;
+  h.run(12);
+  REQUIRE(h.run(7) == std::vector<double>{6, 3.5, 3, 4, 5, 6, 6});
+}
+
+TEMPLATE_TEST_CASE(
+    "Previous always reads the immediately preceding beat", "[rhythm][review]",
+    ao::PitchRepeat, ao::Retrigger)
+{
+  Host<TestType> h;
+  auto& p = h.fx.inputs;
+  if constexpr(std::is_same_v<TestType, ao::Retrigger>)
+    p.initial.value = p.final.value = 4.f / 1024;
+  else
+  {
+    p.time.value = 4.f / 1024;
+    p.semitones.value = 0;
+  }
+  p.capture.value = p.capture.Previous;
+  p.active.value = false;
+  h.run(8);
+  p.active.value = true;
+  for(int n = 0; n < 4; ++n)
+  {
+    p.trigger.values[0].emplace();
+    CHECK(h.run(8).front() == 5 + n * 8);
+  }
+  for(int n = 0; n < 34; ++n)
+    h.run(512);
+  CHECK(h.run(4) == std::vector<double>{29, 30, 31, 32});
+  p.trigger.values[0].emplace();
+  auto start = h.clock - 3;
+  CHECK(h.run(4).front() == start);
+}
+
+TEST_CASE(
+    "Freeze and trigger together restart the selected recording", "[rhythm][review]")
+{
+  Host<ao::Retrigger> h;
+  auto& p = h.fx.inputs;
+  p.initial.value = p.final.value = 4.f / 1024;
+  h.run(10);
+  p.freeze.values[2] = true;
+  p.trigger.values[2].emplace();
+  CHECK(h.run(6) == std::vector<double>{3, 4, 1, 2, 3, 4});
+  p.freeze.values.clear();
+  p.freeze.value = false;
+  p.capture.value = p.capture.Previous;
+  p.direction.value = p.direction.Backward;
+  p.trigger.values[0].emplace();
+  CHECK(h.run(4) == std::vector<double>{16, 15, 14, 13});
+  p.freeze.value = true;
+  p.trigger.values[0].emplace();
+  CHECK(h.run(4) == std::vector<double>{16, 15, 14, 13});
+}
+
+TEMPLATE_TEST_CASE(
+    "Frozen loops survive trigger and bypass", "[rhythm][review]", ao::BufferFreeze,
+    ao::Reverser)
+{
+  Host<TestType> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  h.run(12);
+  if constexpr(std::is_same_v<TestType, ao::Reverser>)
+    p.freeze.value = true;
+  h.run(4);
+  p.trigger.values[0].emplace();
+  CHECK(h.run(4) == std::vector<double>{1, 2, 3, 4});
+  p.active.value = false;
+  CHECK(h.run(4) == std::vector<double>{21, 22, 23, 24});
+  CHECK(h.fx.outputs.frozen.value);
+  p.active.value = true;
+  CHECK(h.run(4) == std::vector<double>{1, 2, 3, 4});
+}
+
+TEST_CASE("Juggler waits for requested pad before freezing", "[rhythm][review]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  p.grid.value = 4.f / 1024;
+  p.slice.value = 3;
+  p.freeze.value = true;
+  h.run(12);
+  CHECK(h.run(8) == std::vector<double>{1, 2, 3, 4, 1, 2, 3, 4});
+  CHECK(h.fx.outputs.available.value == 3);
+}
+
+TEST_CASE("Frozen zero delay loops history rather than emitting DC", "[rhythm][review]")
+{
+  Host<ao::TimeShaper> h;
+  auto& p = h.fx.inputs;
+  p.cycle.value = 4.f / 1024;
+  p.mapping.value = p.mapping.Delay;
+  p.manual.value = true;
+  h.run(8);
+  p.freeze.value = true;
+  CHECK(h.run(8) == std::vector<double>{5, 6, 7, 8, 5, 6, 7, 8});
+}
+
+TEST_CASE(
+    "Swing uses pairs and leaves the final unpaired step straight", "[rhythm][review]")
+{
+  Host<ao::Gater> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  p.length.value = .5f;
+  p.swing.value = .5f;
+  p.steps.value = 3;
+  p.smoothing.value = 0;
+  p.levels.value.fill(1);
+  const std::vector<double> expected{1, 1, 1, 0, 0, 0, 1, 0, 1, 1, 0, 0};
+  CHECK(h.run(12, 0, true) == expected);
+  p.sync.value = p.sync.Transport;
+  double in[12], out[12];
+  std::fill_n(in, 12, 1.);
+  double *src[] = {in}, *dst[] = {out};
+  p.audio.samples = src;
+  h.fx.outputs.audio.samples = dst;
+  ao::Gater::tick tick{12};
+  tick.end_position_in_quarters = 12. / 512;
+  tick.tempo = 120;
+  h.fx(tick);
+  CHECK(std::vector<double>(out, out + 12) == expected);
+}
+
+TEST_CASE("Scratch plays live until held, then resumes on release", "[rhythm][review]")
+{
+  Host<ao::Scratch> h;
+  h.fx.inputs.time.value = 5.f / 1024;
+  h.fx.inputs.glide.value = 4.f / 1024;
+  ao::Scratch::ui ui;
+  ao::Scratch::ui::bus bus;
+  bus.send_message = [&](bool on) { h.fx.process_message(on); };
+  bus.init(ui);
+  auto& hand = ui.display;
+  hand.transaction.start = [] { };
+  hand.transaction.update = [&](float v) { h.fx.inputs.position.value = v; };
+  hand.transaction.commit = [] { };
+  CHECK(h.run(5) == std::vector<double>{1, 2, 3, 4, 5});
+  hand.mouse_press(320, 35);
+  CHECK(h.run(4) == std::vector<double>{2, 3, 4, 5});
+  hand.mouse_move(0, 35);
+  CHECK(h.run(4) == std::vector<double>{4, 3, 2, 1});
+  hand.mouse_release(0, 35);
+  CHECK(h.run(3) == std::vector<double>{14, 15, 16});
+}
+
+TEST_CASE(
+    "Juggler pad hits use the same quarter-note grid as Trigger", "[rhythm][review]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& fx = h.fx;
+  fx.inputs.grid.value = 2.f / 1024;
+  fx.inputs.scope.value = ao::rhythm::Scope::All;
+  fx.inputs.quantize.value = halp::grid_value::note(.25);
+  h.run(10);
+  double src[]{11, 12, 13, 14, 15, 16}, dst[6]{};
+  double *a = src, *b = dst;
+  fx.inputs.audio.samples = &a;
+  fx.outputs.audio.samples = &b;
+  halp::tick_musical t{};
+  t.frames = 6;
+  t.end_position_in_quarters = 1.5;
+  fx.inputs.pad2.values[1].emplace();
+  fx(t);
+  CHECK(std::vector<double>(dst, dst + 6) == std::vector<double>{1, 2, 1, 2, 11, 12});
+  ao::BeatJuggler::ui ui;
+  ao::BeatJuggler::ui::bus bus;
+  bus.send_message = [&](int n) { fx.process_message(n); };
+  bus.init(ui);
+  ui.pads.mouse_press(230, 50);
+  fx.inputs.pad2.values.clear();
+  t.start_position_in_quarters = 1.5;
+  t.end_position_in_quarters = 3.;
+  fx(t);
+  CHECK(dst[0] == 11);
+  CHECK(dst[2] == 5);
+  CHECK(fx.outputs.index.value == 7);
+}
+
+TEST_CASE("Held ping pong never sticks when Time grows", "[rhythm][review]")
+{
+  Host<ao::Reverser> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 4.f / 1024;
+  h.run(12);
+  p.freeze.value = true;
+  p.time.value = 8.f / 1024;
+  p.trigger.values[0].emplace();
+  CHECK(h.run(8) == std::vector<double>{1, 2, 3, 4, 3, 2, 1, 2});
+}
+
+TEST_CASE(
+    "A pad hit on the first frame selects the frozen bank depth", "[rhythm][review]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  p.grid.value = 4.f / 1024;
+  p.active.value = false;
+  h.run(4);
+  p.active.value = true;
+  p.freeze.value = true;
+  p.pad3.values[0].emplace();
+  h.run(8);
+  CHECK(h.run(4) == std::vector<double>{1, 2, 3, 4});
+}
+
+TEST_CASE(
+    "Frozen delay from empty history uses the first complete window", "[rhythm][review]")
+{
+  Host<ao::TimeShaper> h;
+  auto& p = h.fx.inputs;
+  p.cycle.value = 4.f / 1024;
+  p.mapping.value = p.mapping.Delay;
+  p.manual.value = true;
+  p.freeze.value = true;
+  h.run(4);
+  CHECK(h.run(8) == std::vector<double>{1, 2, 3, 4, 1, 2, 3, 4});
+}
+
+TEMPLATE_TEST_CASE(
+    "Successive reverse hits use the latest complete history", "[rhythm][review]",
+    ao::Reverser, ao::TapeRewind)
+{
+  Host<TestType> h;
+  auto& p = h.fx.inputs;
+  if constexpr(std::is_same_v<TestType, ao::Reverser>)
+  {
+    p.time.value = 4.f / 1024;
+    p.mode.value = p.mode.Instant;
+  }
+  else
+  {
+    p.range.value = 4.f / 1024;
+    p.speed.value = 1.f;
+  }
+  p.active.value = false;
+  h.run(8);
+  p.active.value = true;
+  CHECK(h.run(4) == std::vector<double>{8, 7, 6, 5});
+  p.trigger.values[0].emplace();
+  CHECK(h.run(4) == std::vector<double>{12, 11, 10, 9});
+}
+
+TEST_CASE("Scratch can grab again immediately after release", "[rhythm][review]")
+{
+  Host<ao::Scratch> h;
+  h.fx.inputs.time.value = 4.f / 1024;
+  h.fx.inputs.glide.value = 3.f / 1024;
+  h.fx.inputs.position.value = 1.f;
+  h.run(4);
+  h.fx.process_message(true);
+  CHECK(h.run(3) == std::vector<double>{2, 3, 4});
+  h.fx.process_message(false);
+  CHECK(h.run(1).front() == 8.);
+  h.fx.process_message(true);
+  CHECK(h.run(3) == std::vector<double>{6, 7, 8});
+}
+
+TEST_CASE(
+    "Manual launch is quantized independently from a timestamped hit", "[rhythm][grid]")
+{
+  const bool all = GENERATE(false, true);
+  Host<ao::HalfTime> h;
+  auto& fx = h.fx;
+  auto& p = fx.inputs;
+  REQUIRE(p.scope.value == p.scope.GUI);
+  REQUIRE(p.quantize.value == halp::grid_value::note(.25));
+  if(all)
+    p.scope.value = p.scope.All;
+  double src[]{1, 2, 3, 4, 5, 6, 7, 8}, dst[8]{};
+  double *a = src, *b = dst;
+  p.audio.samples = &a;
+  fx.outputs.audio.samples = &b;
+  fx.outputs.audio.channels = 1;
+  halp::tick_musical t{};
+  t.frames = 2;
+  t.end_position_in_quarters = .5;
+  fx(t);
+  a += 2;
+  b += 2;
+  t.frames = 6;
+  t.start_position_in_quarters = .5;
+  t.end_position_in_quarters = 2.;
+  p.trigger.ui_impulse = true;
+  p.trigger.values[0].emplace();
+  p.trigger.values[3].emplace();
+  fx(t);
+  CHECK(dst[2] == (all ? 2. : 3.));
+  CHECK(dst[4] == 5.);
+  CHECK(dst[5] == (all ? 5.5 : 6.));
+}
+
+TEST_CASE(
+    "Fixed pad bank survives pad changes and Clear removes old history",
+    "[rhythm][bank]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  REQUIRE(p.quantize.value == halp::grid_value::note(.125));
+  p.grid.value = 2. / 1024;
+  p.fixed.value = true;
+  p.bankSize.value = 2;
+  h.run(12);
+  p.pad2.values[0].emplace();
+  REQUIRE(h.run(2) == std::vector<double>{1, 2});
+  p.pad2.values.clear();
+  p.clear.value = true;
+  REQUIRE(h.run(3) == std::vector<double>{15, 16, 17});
+  CHECK(h.fx.outputs.available.value == 0);
+  CHECK_FALSE(h.fx.outputs.frozen.value);
+  p.clear.value = false;
+  h.run(8);
+  p.pad2.values[0].emplace();
+  CHECK(h.run(2) == std::vector<double>{18, 19});
+}
+
+TEST_CASE(
+    "A moving crossfade continues the old half-speed read across a block split",
+    "[rhythm][fade]")
+{
+  Host<ao::HalfTime> h;
+  h.fx.inputs.fade.value = 4. / 1024;
+  h.run(10);
+  h.fx.inputs.active.value = false;
+  CHECK(h.run(2) == std::vector<double>{6., 7.875});
+  CHECK(h.run(3) == std::vector<double>{10., 12.375, 15.});
+}
+
+TEST_CASE(
+    "Variable-rate sinc rejects folded tones in either direction", "[rhythm][filter]")
+{
+  const int speed = GENERATE(-8, -4, -2, 2, 4, 8);
+  auto tone = [&](double relative) {
+    const double omega = std::numbers::pi * relative / std::abs(speed);
+    double peak{};
+    for(int i = 0; i < 64; ++i)
+    {
+      const double x = 1000.25 + i * speed;
+      double y = ao::rhythm::Sinc::table().sample(
+          x, speed, [&](int j) { return std::sin(omega * j); });
+      peak = std::max(peak, std::abs(y - (relative < 1. ? std::sin(omega * x) : 0.)));
+    }
+    return peak;
+  };
+  CHECK(tone(.5) < .001);
+  CHECK(tone(1.5) < .001);
+}
+
+TEST_CASE("Gater ties keep the gate open until the next level", "[rhythm][pattern]")
+{
+  Host<ao::Gater> h;
+  auto& p = h.fx.inputs;
+  p.steps.value = 2;
+  p.length.value = .5;
+  p.time.value = 4. / 1024;
+  p.smoothing.value = 0.;
+  p.levels.value[1] = .5;
+  p.ties.value[0] = true;
+  CHECK(h.run(8, 0, true) == std::vector<double>{1, 1, 1, 1, .5, .5, 0, 0});
+}
+
+TEST_CASE("Permutation uses each slice of a single bank once", "[rhythm][pattern]")
+{
+  Host<ao::Shuffler> h;
+  auto& p = h.fx.inputs;
+  p.active.value = false;
+  p.minimum.value = p.maximum.value = 2. / 1024;
+  p.capture.value = p.capture.Previous;
+  p.steps.value = 4;
+  p.mode.value = p.mode.Permutation;
+  p.pitch.value = p.reverse.value = 0.;
+  h.run(8);
+  p.active.value = true;
+  auto out = h.run(8);
+  for(int i = 0; i < 8; i += 2)
+    CHECK(out[i + 1] == out[i] + 1.);
+  std::sort(out.begin(), out.end());
+  CHECK(out == std::vector<double>{1, 2, 3, 4, 5, 6, 7, 8});
+}
+
+TEST_CASE("Stepped rolls latch a power-of-two period at each repeat", "[rhythm][music]")
+{
+  Host<ao::Retrigger> h;
+  auto& p = h.fx.inputs;
+  p.ramp.value = p.ramp.Stepped;
+  p.initial.value = 8. / 1024;
+  p.final.value = 2. / 1024;
+  p.transition.value = 16. / 1024;
+  CHECK(h.run(20) == std::vector<double>{1, 2, 3, 4, 5, 6, 7, 8, 1, 2,
+                                         3, 4, 1, 2, 3, 4, 1, 2, 1, 2});
+}
+
+TEST_CASE("A previous phrase can be compressed with unpitched grains", "[rhythm][music]")
+{
+  Host<ao::BeatStretch> h;
+  auto& p = h.fx.inputs;
+  p.stretch.value = .5;
+  p.beat.value = 8. / 1024;
+  p.grain.value = 2. / 1024;
+  h.run(16);
+  CHECK(h.run(8) == std::vector<double>{1, 2, 4, 6, 8, 10, 12, 14});
+}
+
+TEST_CASE("Pitch quantization is relative to the captured note", "[rhythm][music]")
+{
+  ao::rhythm::Scale s;
+  s.value = s.Major;
+  CHECK(s.snap(6.) == 5.);
+  CHECK(s.snap(-1.) == -1.);
+  s.value = s.Minor;
+  CHECK(s.snap(4.) == 3.);
+  CHECK(s.snap(-1.) == -2.);
+}
+
+TEST_CASE(
+    "Pitch Repeat applies the selected scale to played intervals", "[rhythm][music]")
+{
+  Host<ao::PitchRepeat> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 8. / 1024;
+  p.semitones.value = -3;
+  p.scale.value = p.scale.Minor;
+  const auto samples = h.run(12);
+  CHECK(samples[8] == 1.);
+  CHECK(samples[9] == Catch::Approx(1. + std::exp2(-4. / 12.)));
+}
+
+TEST_CASE(
+    "Switching away from Delay waits for the first complete window", "[rhythm][shaper]")
+{
+  Host<ao::TimeShaper> h;
+  auto& p = h.fx.inputs;
+  p.cycle.value = 8. / 1024;
+  p.mapping.value = p.mapping.Delay;
+  h.run(2);
+  p.mapping.value = p.mapping.Speed;
+  p.manual.value = true;
+  p.position.value = .75;
+  CHECK(h.run(10) == std::vector<double>{3, 4, 5, 6, 7, 8, 1, 2, 3, 4});
+}
+
+TEST_CASE(
+    "A repeat shorter than Fade still reaches its captured level", "[rhythm][fade]")
+{
+  Host<ao::Retrigger> h;
+  auto& p = h.fx.inputs;
+  p.initial.value = p.final.value = 4. / 1024;
+  p.fade.value = 10. / 1024;
+  h.run(8);
+  p.trigger.values[0].emplace();
+  const auto samples = h.run(12, 0, true);
+  CHECK(samples[3] == 1.);
+  CHECK(samples[7] == 1.);
+}
+
+TEST_CASE("Rhythm window handles follow the inset waveform after resize", "[rhythm][ui]")
+{
+  ao::rhythm::WindowEdit edit;
+  edit.values = {.75, .25};
+  int handle = -1;
+  double value = -1.;
+  edit.transaction.start = [] {};
+  edit.transaction.commit = [] {};
+  edit.transaction.update = [&](int i, double v) { handle = i; value = v; };
+  for(double w : {240., 460., 800.})
+  {
+    edit.set_width(w);
+    CHECK(edit.width() == std::max(320., w));
+    edit.mouse_press(edit.x_of(.25), edit.top);
+    CHECK(handle == 1);
+    CHECK(value == Catch::Approx(.25));
+    edit.mouse_move(-1., edit.top);
+    CHECK(value == 0.);
+    edit.mouse_release(0., edit.top);
+    edit.mouse_press(edit.width(), edit.top);
+    CHECK(handle == 0);
+    CHECK(value == 1.);
+    edit.mouse_release(edit.width(), edit.top);
+  }
+}

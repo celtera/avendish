@@ -1,3 +1,8 @@
+#include "../examples/Advanced/Audio/Gater.hpp"
+#include "../examples/Advanced/Audio/HalfTime.hpp"
+#include "../examples/Advanced/Audio/TimeShaper.hpp"
+#include "../examples/Advanced/Audio/Modulator.hpp"
+
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph_utils.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
@@ -6,6 +11,7 @@
 #include <avnd/binding/ossia/mono_audio_node.hpp>
 #include <avnd/binding/ossia/ossia_audio_node.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <catch2/generators/catch_generators.hpp>
 #include <halp/audio.hpp>
 #include <halp/controls.hpp>
 #include <halp/meta.hpp>
@@ -199,7 +205,7 @@ struct harness
 
   //! One tick, with the upstream box k writing channels[k] channels, or
   //! disabled (not running) for a negative count.
-  void tick(ossia::graph_node& node, std::vector<int> channels = {})
+  void tick(ossia::graph_node& node, std::vector<int> channels = {}, int ramp = 0)
   {
     for(std::size_t k = 0; k < sources.size(); ++k)
     {
@@ -208,6 +214,12 @@ struct harness
       {
         sources[k]->request(token);
         sources[k]->write(channels[k], state.bufferSize);
+        if(ramp && channels[k] > 0)
+        {
+          auto& ch = sources[k]->out->channel(0);
+          for(int i = 0; i < token.length_sample; ++i)
+            ch[token.start_sample + i] = ramp + i;
+        }
       }
     }
     ossia::graph_util::init_node(node, state);
@@ -430,4 +442,195 @@ TEST_CASE("an optional value stays until the host has read it", "[ossia][control
     REQUIRE(outs.consume());
     CHECK(!get<0>(outs.read_buffer()));
   }
+}
+
+TEST_CASE(
+    "Gater starts on the cable event and follows a tempo change",
+    "[ossia][audio][rhythm]")
+{
+  harness h;
+  auto node = h.make<ao::Gater>();
+  h.connect(node, 0);
+  auto control = [&](int index) -> ossia::value_port& {
+    return node->root_inputs()[index]->cast<ossia::value_port>();
+  };
+  h.token.tempo = 120.;
+  control(1).write_value(false, 11);
+  control(1).write_value(true, 16);
+  control(2).write_value(ossia::vec2f{1.f / 128, 1.f}, 11);
+  control(4).write_value(0.f, 11);
+  h.tick(*node, {2});
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  REQUIRE(out.channel(1)[27] == 2.);
+
+  // 12 + 43 * 17 = 743 samples into a 750-sample step. Halving the
+  // tempo doubles the remaining seven samples without restarting the gate.
+  for(int i = 0; i < 43; ++i)
+    h.tick(*node, {2});
+  h.token.tempo = 60.;
+  h.tick(*node, {2});
+  REQUIRE(out.channel(1)[11 + 13] == 2.);
+  REQUIRE(out.channel(1)[11 + 14] == 0.);
+}
+
+TEST_CASE(
+    "Time Shaper follows its curve inlet across split audio ticks",
+    "[ossia][audio][rhythm]")
+{
+  harness h;
+  auto node = h.make<ao::TimeShaper>();
+  node->impl.inputs().fade.value = 0.;
+  h.connect(node, 0);
+  // The host sends free time as seconds and the editor sends a list of segments.
+  node->root_inputs()[2]->cast<ossia::value_port>().write_value(
+      ossia::vec2f{0.001f, 0.f}, 11);
+  const std::vector<ossia::value> descending{
+      ossia::vec2f{0.f, 1.f}, ossia::vec2f{1.f, 0.f}};
+  node->root_inputs()[3]->cast<ossia::value_port>().write_value(
+      std::vector<ossia::value>{descending}, 11);
+  h.tick(*node, {1}, 1);
+  h.tick(*node, {1}, 18);
+  h.tick(*node, {1}, 35);
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  REQUIRE(out.channel(0)[11 + 13] == 48.);
+  REQUIRE(out.channel(0)[11 + 14] == 48.);
+  REQUIRE(std::abs(out.channel(0)[11 + 15] - 47.) < 1e-5);
+  REQUIRE(std::abs(out.channel(0)[11 + 16] - 46.) < 1e-5);
+}
+
+TEST_CASE(
+    "Chained effects take independent step events inside a split tick",
+    "[ossia][audio][rhythm]")
+{
+  harness h;
+  auto first = h.make<ao::HalfTime>();
+  first->impl.inputs().fade.value = 0.;
+  auto second = h.make<ao::HalfTime>();
+  second->impl.inputs().fade.value = 0.;
+  h.connect(first, 0);
+  auto cable = std::make_shared<ossia::graph_edge>(
+      ossia::immediate_glutton_connection{}, first->root_outputs()[0],
+      second->root_inputs()[0], first, second);
+  cable->init();
+  h.edges.push_back(cable);
+  auto& a = first->root_inputs()[1]->cast<ossia::value_port>();
+  auto& b = second->root_inputs()[1]->cast<ossia::value_port>();
+  a.write_value(false, 11);
+  a.write_value(true, 14);
+  a.write_value(false, 23);
+  b.write_value(false, 11);
+  b.write_value(true, 18);
+  b.write_value(false, 26);
+  first->request(h.token);
+  h.tick(*first, {2}, 1);
+  ossia::graph_util::init_node(*second, h.state);
+  second->run(h.token, ossia::exec_state_facade{&h.state});
+  ossia::graph_util::teardown_node(*second, h.state);
+
+  const auto& out = second->root_outputs()[0]->cast<ossia::audio_port>();
+  REQUIRE(out.channel(0)[13] == 3.);
+  REQUIRE(out.channel(0)[14] == 4.);
+  REQUIRE(out.channel(0)[15] == 4.5);
+  REQUIRE(out.channel(0)[18] == 6.);
+  REQUIRE(out.channel(0)[19] == 6.25);
+  REQUIRE(out.channel(0)[25] == 7.75);
+  REQUIRE(out.channel(0)[26] == 16.);
+  REQUIRE(out.channel(1)[26] == 2.);
+}
+
+TEST_CASE("Half Time restarts twice without bypass in a split audio tick", "[ossia][audio][rhythm]")
+{
+  harness h;
+  auto node = h.make<ao::HalfTime>();
+  node->impl.inputs().fade.value = 0.;
+  h.connect(node, 0);
+  auto& trigger = node->root_inputs()[4]->cast<ossia::value_port>();
+  trigger.write_value(ossia::impulse{}, 15);
+  trigger.write_value(ossia::impulse{}, 23);
+  h.tick(*node, {1}, 1);
+  const auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  CHECK(out.channel(0)[14] == 2.5);
+  CHECK(out.channel(0)[15] == 5.);
+  CHECK(out.channel(0)[22] == 8.5);
+  CHECK(out.channel(0)[23] == 13.);
+  CHECK(out.channel(0)[27] == 15.);
+  auto& repeats = node->root_outputs()[2]->cast<ossia::value_port>().get_data();
+  REQUIRE(repeats.size() == 3);
+  CHECK(repeats[0].timestamp == 11);
+  CHECK(repeats[1].timestamp == 15);
+  CHECK(repeats[2].timestamp == 23);
+  h.tick(*node, {1}, 18);
+  CHECK(out.channel(0)[11] == 15.5);
+}
+
+TEST_CASE("An inspector hit and a later cable hit share a split tick", "[ossia][audio][rhythm]")
+{
+  harness h;
+  auto node = h.make<ao::HalfTime>();
+  node->impl.inputs().fade.value = 0.;
+  h.connect(node, 0);
+  h.tick(*node, {1}, 1);
+  auto& trigger = node->root_inputs()[4]->cast<ossia::value_port>();
+  using press = decltype(node->impl.inputs().trigger.value);
+  node->control_updated_from_ui<press, 3>(press{std::in_place});
+  trigger.write_value(ossia::impulse{}, 15);
+  h.tick(*node, {1}, 18);
+  const auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  CHECK(out.channel(0)[11] == 18.);
+  CHECK(out.channel(0)[14] == 19.5);
+  CHECK(out.channel(0)[15] == 22.);
+  trigger.write_value(ossia::impulse{}, 15);
+  h.tick(*node, {1}, 35);
+  CHECK(out.channel(0)[11] == 28.5); // No phantom hit from the previous tick.
+  CHECK(out.channel(0)[15] == 39.);
+}
+
+TEST_CASE(
+    "Modulator routes a live carrier across a bus layout change",
+    "[ossia][audio][rhythm]")
+{
+  harness h;
+  auto node = h.make<ao::Modulator>();
+  h.connect(node, 0);
+  h.connect(node, 13);
+  node->root_inputs()[14]->cast<ossia::value_port>().write_value(
+      std::string{"External"}, 11);
+  h.tick(*node, {2, 1}, 1);
+  const auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  REQUIRE(out.channels() == 2);
+  CHECK(out.channel(0)[13] == 9.);
+  CHECK(out.channel(1)[13] == 6.);
+  h.tick(*node, {2, 2}, 1);
+  REQUIRE(out.channels() == 2);
+  CHECK(out.channel(0)[13] == 9.);
+  CHECK(out.channel(1)[13] == 4.);
+}
+
+TEST_CASE("Trigger Grid distinguishes button and cable in a running musical tick", "[ossia][audio][rhythm]")
+{
+  const bool all = GENERATE(false, true);
+  harness h;
+  auto node = h.make<ao::HalfTime>();
+  node->impl.inputs().fade.value = 0.;
+  h.connect(node, 0);
+  const auto beat = [](int frame) { return 1. + frame / 24000.; };
+  h.token.tempo = 120.;
+  h.token.musical_start_position = beat(-25);
+  h.token.musical_end_position = beat(-8);
+  h.tick(*node, {1}, 1);
+  h.token.musical_start_position = beat(-8);
+  h.token.musical_end_position = beat(9);
+  auto& trigger = node->root_inputs()[4]->cast<ossia::value_port>();
+  node->root_inputs()[9]->cast<ossia::value_port>().write_value(
+      std::string{all ? "All input" : "GUI only"}, 11);
+  using press = decltype(node->impl.inputs().trigger.value);
+  node->control_updated_from_ui<press, 3>(press{std::in_place});
+  trigger.write_value(ossia::impulse{}, 15);
+  h.tick(*node, {1}, 18);
+  const auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  CHECK(out.channel(0)[11] == 9.5);
+  CHECK(out.channel(0)[15] == (all ? 11.5 : 22.));
+  CHECK(out.channel(0)[18] == (all ? 13. : 23.5));
+  CHECK(out.channel(0)[19] == 26.);
+  CHECK(out.channel(0)[20] == 26.5);
 }

@@ -145,6 +145,19 @@ avnd_make_object(
 
 
 
+foreach(effect IN ITEMS
+    Reverser Modulator Retrigger Gater Shuffler
+    TapeStop BeatJuggler TimeShaper BeatStretch HalfTime Scratch
+    Scatter PitchRepeat TapeRewind VinylBrake BufferFreeze)
+  string(TOLOWER "${effect}" effect_name)
+  avnd_make_audioplug(
+    TARGET ${effect}
+    MAIN_FILE examples/Advanced/Audio/${effect}.hpp
+    MAIN_CLASS ao::${effect}
+    C_NAME avnd_${effect_name}
+  )
+endforeach()
+
 # This one does not really make sense as a Pd or Max object
 # (Pd has no notion of MIDI port)
 avnd_make_audioplug(

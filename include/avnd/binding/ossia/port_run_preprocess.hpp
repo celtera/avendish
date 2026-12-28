@@ -329,6 +329,21 @@ struct process_before_run
   void operator()(
       Field& ctrl, ossia::value_inlet& port, avnd::field_index<Idx>) const noexcept
   {
+    // Inspector presses arrive in the scalar field without a timestamp. Deliver
+    // them at the start of this tick, before init_value mirrors the last cable
+    // event into that field. A cable alone must not create an extra hit at zero.
+    if constexpr(avnd::control_port<Field> && avnd::optional_ish<decltype(ctrl.value)>)
+    {
+      if constexpr(avnd::get_widget<Field>().widget == avnd::widget_type::bang)
+      {
+        // Ports with launch quantization can request the untimed press
+        // separately. A cable event at frame zero is still a timed event.
+        if constexpr(requires { ctrl.ui_impulse = bool{}; })
+          ctrl.ui_impulse = ctrl.value.has_value() && frames > 0;
+        else if(ctrl.value && frames > 0)
+          ctrl.values[0] = ctrl.value;
+      }
+    }
     init_value(ctrl, port, avnd::field_index<Idx>{});
     for(auto& [val, ts] : port->get_data())
     {
