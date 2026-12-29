@@ -4,6 +4,7 @@
 #include <boost/container/flat_set.hpp>
 #include <boost/variant2/variant.hpp>
 #include <catch2/catch_test_macros.hpp>
+#include <halp/dynamic_combobox.hpp>
 
 #include <array>
 #include <bitset>
@@ -15,8 +16,29 @@
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <variant>
 #include <vector>
+
+TEST_CASE("dynamic combobox names round-trip through ossia after reordering")
+{
+  halp::dynamic_string_combobox<"Space", "sRGB - Texture"> space;
+  std::vector<std::string> items;
+  space.update_items = [&](std::vector<std::string> names) { items = std::move(names); };
+  space.update_items({"ACEScg", "sRGB - Texture"});
+  REQUIRE(items.size() == 2);
+  space = items.front();
+  const auto saved = oscr::to_ossia_value(space, space.value);
+  REQUIRE(saved.get<std::string>() == "ACEScg");
+
+  space.update_items({"sRGB - Texture", "ACEScg"});
+  REQUIRE(items.size() == 2);
+  space = items.front();
+  REQUIRE(space.value == "sRGB - Texture");
+  oscr::from_ossia_value(space, saved, space.value);
+  REQUIRE(space.value == items.back());
+  REQUIRE(space.value == "ACEScg");
+}
 
 TEST_CASE("ossia scalar and container roundtrips")
 {

@@ -9,9 +9,11 @@
 #include <avnd/common/enum_reflection.hpp>
 
 #include <array>
+#include <concepts>
 #include <string>
 #include <string_view>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace avnd
@@ -49,9 +51,15 @@ to_string_view_array(const std::array<const char*, N>& a)
   }(std::make_index_sequence<N>{});
 }
 
-template <typename T, std::size_t N>
+// A choice may expose a display label distinct from its stored value.
+template <typename T>
+concept labeled_choice = !std::convertible_to<T, std::string_view> && requires(const T& t) {
+  { t.first } -> std::convertible_to<std::string_view>;
+};
+
+template <labeled_choice T, std::size_t N>
 static constexpr std::array<std::string_view, N>
-to_string_view_array(const std::pair<std::string_view, T> (&a)[N])
+to_string_view_array(const T (&a)[N])
 {
   return [&]<std::size_t... I>(
              std::index_sequence<I...>) -> std::array<std::string_view, N> {
@@ -59,13 +67,9 @@ to_string_view_array(const std::pair<std::string_view, T> (&a)[N])
   }(std::make_index_sequence<N>{});
 }
 
-// For combo_pair<T> and similar types with a .first string_view member
-template <typename T, std::size_t N>
-  requires(!std::is_convertible_v<T, std::string_view> && requires(T t) {
-    { t.first } -> std::convertible_to<std::string_view>;
-  })
+template <labeled_choice T, std::size_t N>
 static constexpr std::array<std::string_view, N>
-to_string_view_array(const T (&a)[N])
+to_string_view_array(const std::array<T, N>& a)
 {
   return [&]<std::size_t... I>(
              std::index_sequence<I...>) -> std::array<std::string_view, N> {

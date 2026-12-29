@@ -73,8 +73,10 @@ static constexpr auto map_control_from_01_to_fp(std::floating_point auto v)
 template <avnd::string_parameter T>
 static constexpr auto map_control_from_01_to_fp(std::floating_point auto v)
 {
-  // TODO ??
-  return v;
+  if constexpr(string_choice_parameter<T>)
+    return double(string_choices<T>::normalized_index(v));
+  else
+    return v;
 }
 
 // e.g. here:
@@ -143,9 +145,13 @@ static constexpr auto map_control_from_fp_to_01(std::floating_point auto value)
 template <avnd::string_parameter T>
 static constexpr auto map_control_from_fp_to_01(std::floating_point auto value)
 {
-  double v{};
-  // TODO if we have a range, use it. Otherwise.. ?
-  return v;
+  if constexpr(string_choice_parameter<T>)
+  {
+    using choices = string_choices<T>;
+    return map_index_to_01<choices::count>(choices::plain_index(value));
+  }
+  else
+    return 0.;
 }
 
 template <avnd::bool_parameter T>

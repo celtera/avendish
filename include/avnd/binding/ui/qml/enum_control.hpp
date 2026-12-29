@@ -3,6 +3,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include <avnd/introspection/input.hpp>
+#include <avnd/wrappers/ranges.hpp>
 #include <avnd/wrappers/widgets.hpp>
 #include <fmt/format.h>
 
@@ -20,7 +21,16 @@ struct enum_control
     avnd::parameter_input_introspection<T>::for_nth_raw(
         avnd::get_inputs(parent.implementation), idx,
         [&parent, value]<typename C>(C& ctl) {
-      if constexpr(avnd::enum_parameter<C>)
+      if constexpr(avnd::string_choice_parameter<C>)
+      {
+        using choices = avnd::string_choices<C>;
+        if(value >= 0 && value < choices::count)
+        {
+          ctl.value = choices::value(value);
+          if_possible(ctl.update(parent.implementation));
+        }
+      }
+      else if constexpr(avnd::enum_parameter<C>)
       {
         ctl.value = static_cast<decltype(C::value)>(value);
         if_possible(ctl.update(parent.implementation));
@@ -32,37 +42,24 @@ struct enum_control
   void create(Parent& parent, C& c, int control_k)
   {
     std::string_view name = value_if_possible(C::name(), else, "Control");
-    int init = static_cast<int>(value_if_possible(avnd::get_range<C>().init, else, 0));
+    constexpr int init = [] {
+      constexpr auto initial = value_if_possible(avnd::get_range<C>().init, else, 0);
+      if constexpr(avnd::string_choice_parameter<C>)
+        return avnd::string_choices<C>::index(initial);
+      else
+        return static_cast<int>(initial);
+    }();
 
-    // Concat enumerator texts
     std::string enumerators;
-    if constexpr(avnd::enum_parameter<C>)
+    constexpr auto labels = avnd::get_enum_choices<C>();
+    enumerators.reserve(16 * labels.size());
+    for(std::string_view label : labels)
     {
-      enumerators.reserve(16 * avnd::get_enum_choices_count<C>());
-      for(std::string_view e : avnd::get_enum_choices<C>())
-      {
-        enumerators += '"';
-        enumerators += e;
-        enumerators += "\", ";
-      }
-    }
-    else
-    {
-      static constexpr auto range = avnd::get_range<C>();
-      enumerators.reserve(16 * std::size(range.values));
-      for(const auto& [key, value] : range.values)
-      {
-        enumerators += '"';
-        enumerators += key;
-        enumerators += "\", ";
-      }
-    }
-
-    // Remove last ,
-    if(enumerators.size() > 0)
-    {
-      enumerators.pop_back();
-      enumerators.pop_back();
+      if(!enumerators.empty())
+        enumerators += ", ";
+      enumerators += '"';
+      enumerators += label;
+      enumerators += '"';
     }
 
     // Add the control
