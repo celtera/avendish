@@ -1395,13 +1395,22 @@ TEST_CASE("Beat Juggler 8x8 pad hit targets and resizable rolling bank", "[rhyth
   pads.set_width(587.);
   int hit{};
   pads.hit = [&](int n) { hit = n; };
-  pads.mouse_press(550., 195.);
-  CHECK(hit == 0);
-  pads.bankSize = 64;
-  for(int n = 0; n < 64; ++n)
+  CHECK(pads.preferred_height() == 52.);
+  for(int size = 1; size <= 64; ++size)
   {
-    pads.mouse_press((n % 8 + .5) * pads.width() / 8., (n / 8 + .5) * pads.height() / 8.);
-    CHECK(hit == n + 1);
+    CAPTURE(size);
+    pads.bankSize = size;
+    const int rows = (size + 7) / 8;
+    REQUIRE(pads.preferred_height() == 26. * rows);
+    for(int n = 0; n < rows * 8; ++n)
+    {
+      hit = 0;
+      pads.mouse_press((n % 8 + .5) * pads.width() / 8., (n / 8 + .5) * 26.);
+      CHECK(hit == (n < size ? n + 1 : 0));
+    }
+    hit = 0;
+    pads.mouse_press(10., pads.preferred_height());
+    CHECK(hit == 0);
   }
   Host<ao::BeatJuggler> h;
   auto& p = h.fx.inputs;

@@ -241,15 +241,21 @@ struct MotorMeter : PreviewItem
 struct Pads : PreviewItem
 {
   static constexpr int side = 8, count = side * side;
-  static constexpr double height() { return 26. * side; }
+  static constexpr double rowHeight = 26.;
+  static constexpr double height() { return rowHeight * side; }
+  int rows() const noexcept { return (bankSize + side - 1) / side; }
+  double preferred_height() const noexcept { return rowHeight * rows(); }
   int bankSize{16};
   std::function<void(int)> hit;
   int firstNote{36};
   bool mouse_press(double x, double y)
   {
-    const int pad = 1 + std::clamp(int(side * x / width()), 0, side - 1)
-                    + side * std::clamp(int(side * y / height()), 0, side - 1);
-    if(hit && pad <= bankSize)
+    if(x < 0. || x >= width() || y < 0. || y >= preferred_height())
+      return false;
+    const int pad = 1 + int(side * x / width()) + side * int(y / rowHeight);
+    if(pad > bankSize)
+      return false;
+    if(hit)
       hit(pad);
     return true;
   }
@@ -257,25 +263,25 @@ struct Pads : PreviewItem
   void paint(auto ctx)
   {
     using enum halp::colors;
-    for(int i = 0; i < count; ++i)
+    for(int i = 0; i < rows() * side; ++i)
     {
-      const double x = i % side * width() / side, y = i / side * height() / side;
-      const bool selected = preview.active && preview.index == i + 1;
+      const double x = i % side * width() / side, y = i / side * rowHeight;
+      const bool selected = i < bankSize && preview.active && preview.index == i + 1;
       rect(
           ctx,
           i >= bankSize           ? background_dark
           : selected              ? runtime_value_mid
           : i < preview.available ? editable_value_dark
                                   : background_darker,
-          x, y, width() / side - 2, height() / side - 2);
+          x, y, width() / side - 2, rowHeight - 2);
       char buf[24];
       if(firstNote >= 0 && firstNote + i <= 127 && i < bankSize)
         std::snprintf(buf, sizeof buf, "%02d  ·  %d", i + 1, firstNote + i);
       else
         std::snprintf(buf, sizeof buf, "%02d", i + 1);
       ctx.begin_path();
-      ctx.draw_text(x, y, width() / side - 2., height() / side - 2., buf);
-      ctx.set_fill_color(selected ? background_darker : i < preview.available ? lighter : mid);
+      ctx.draw_text(x, y, width() / side - 2., rowHeight - 2., buf);
+      ctx.set_fill_color(selected ? background_darker : i < bankSize && i < preview.available ? lighter : mid);
       ctx.fill();
     }
   }
