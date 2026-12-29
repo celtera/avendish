@@ -179,6 +179,8 @@ struct godot_audio_effect : public godot::AudioEffect
 
   godot_audio_effect()
   {
+    // The resource owns one parameter set before any audio instance exists.
+    params.init_channels(1, 1);
     if constexpr(avnd::has_inputs<T>)
       avnd::init_controls(params);
   }

@@ -73,6 +73,16 @@ to_string_view_array(const T (&a)[N])
   }(std::make_index_sequence<N>{});
 }
 
+template <typename T, std::size_t N>
+  requires requires(T t) { std::string_view{t.first}; }
+static constexpr auto to_string_view_array(const std::array<T, N>& a)
+{
+  std::array<std::string_view, N> names;
+  for(std::size_t i = 0; i < N; ++i)
+    names[i] = a[i].first;
+  return names;
+}
+
 template <std::size_t N>
 static constexpr std::array<std::string_view, N>
 to_string_view_array(const std::array<std::string_view, N>& a)
@@ -166,8 +176,14 @@ constexpr auto to_const_char_array(const std::array<std::string_view, N>& val)
 std::vector<std::string> to_enum_range(const auto& in)
 {
   std::vector<std::string> vec;
-  for(auto& v : to_const_char_array(in))
-    vec.emplace_back(v);
+  vec.reserve(std::size(in));
+  for(const auto& entry : in)
+  {
+    if constexpr(requires { entry.first; })
+      vec.emplace_back(entry.first);
+    else
+      vec.emplace_back(entry);
+  }
   return vec;
 }
 

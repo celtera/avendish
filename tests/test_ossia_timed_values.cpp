@@ -347,6 +347,8 @@ TEST_CASE("each message goes to one slice of the buffer", "[ossia][timed]")
   REQUIRE(fx.slices.size() == 2);
   REQUIRE(fx.slices[0].count == 3);
   REQUIRE(fx.slices[1].count == 4);
+  CHECK(fx.slices[0].latest == 3.f);
+  CHECK(fx.slices[1].latest == 7.f);
   REQUIRE(fx.slices[0].dropped == 0);
   REQUIRE(fx.slices[1].dropped == 0);
   const std::vector<int> frames{0, 0, 199, 0, 311, 311, 311};

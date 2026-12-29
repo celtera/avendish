@@ -18,6 +18,7 @@
 #include <clap/all.h>
 
 #include <algorithm>
+#include <cmath>
 #include <vector>
 
 namespace avnd_clap
@@ -110,6 +111,47 @@ struct midi_processor : public avnd::midi_storage<T>
     init_midi_message(elt, msg);
 
     port.size++;
+  }
+};
+
+// CLAP's process transport describes frame zero. Map its beat timeline to
+// the same half-open musical interval used by the other Avendish hosts.
+struct musical_tick
+{
+  int frames;
+  int64_t position_in_frames;
+  double tempo{120.};
+  struct
+  {
+    int num{4}, denom{4};
+  } signature;
+  double start_position_in_quarters{}, end_position_in_quarters{};
+  double bar_at_start{}, bar_at_end{};
+
+  musical_tick(const clap_process& block, double rate) noexcept
+      : frames{int(block.frames_count)}
+      , position_in_frames{std::max<int64_t>(0, block.steady_time)}
+  {
+    const auto* t = block.transport;
+    if(!t)
+      return;
+    if((t->flags & CLAP_TRANSPORT_HAS_TIME_SIGNATURE) && t->tsig_num && t->tsig_denom)
+      signature = {t->tsig_num, t->tsig_denom};
+    if((t->flags & CLAP_TRANSPORT_HAS_TEMPO) && t->tempo > 0.)
+      tempo = t->tempo;
+    if(!(t->flags & CLAP_TRANSPORT_HAS_BEATS_TIMELINE))
+      return;
+    start_position_in_quarters = double(t->song_pos_beats) / CLAP_BEATTIME_FACTOR;
+    end_position_in_quarters = start_position_in_quarters;
+    bar_at_start = double(t->bar_start) / CLAP_BEATTIME_FACTOR;
+    bar_at_end = bar_at_start;
+    if(!(t->flags & CLAP_TRANSPORT_IS_PLAYING) || !(t->flags & CLAP_TRANSPORT_HAS_TEMPO)
+       || !(t->tempo > 0.) || !(rate > 0.))
+      return;
+    const double mean_tempo = tempo + .5 * (frames - 1) * t->tempo_inc;
+    end_position_in_quarters += frames * mean_tempo / (60. * rate);
+    const double bar = 4. * signature.num / signature.denom;
+    bar_at_end += bar * std::floor((end_position_in_quarters - bar_at_start) / bar);
   }
 };
 
@@ -210,12 +252,39 @@ struct SimpleAudioEffect : clap_plugin
     effect.init_channels(1, 1);
   }
 
+  // The flat process adapter needs each dynamic bus width before it can
+  // partition the rows. Use the same defaults as clap_plugin_audio_ports.
+  template <typename Info>
+  static int configure_buses(auto& ports)
+  {
+    int count = 0;
+    Info::for_all(ports, [&]<typename Bus>(Bus& bus) {
+      if constexpr(avnd::dynamic_poly_audio_port<Bus>)
+        bus.channels = 2;
+      count += avnd::get_channels(bus);
+    });
+    return count;
+  }
+
+  int input_width{}, output_width{};
+
   void start()
   {
+    input_width = avnd::input_channels<T>(2);
+    output_width = avnd::output_channels<T>(2);
+    if constexpr(avnd::bus_port_processor<T>)
+    {
+      using ins = avnd::audio_bus_input_introspection<T>;
+      using outs = avnd::audio_bus_output_introspection<T>;
+      if constexpr(ins::size > 1)
+        input_width = configure_buses<ins>(avnd::get_inputs(effect));
+      if constexpr(outs::size > 1)
+        output_width = configure_buses<outs>(avnd::get_outputs(effect));
+    }
     // Allocate buffers, setup everything
     avnd::process_setup setup_info{
-        .input_channels = avnd::input_channels<T>(2),
-        .output_channels = avnd::output_channels<T>(2),
+        .input_channels = input_width,
+        .output_channels = output_width,
         .frames_per_buffer = buffer_size,
         .rate = sample_rate};
 
@@ -223,12 +292,13 @@ struct SimpleAudioEffect : clap_plugin
     // conversion storage must exist for both source sample types.
     processor.allocate_buffers(setup_info, float{});
     processor.allocate_buffers(setup_info, double{});
+    if constexpr(avnd::mono_sidechain<T>)
+      setup_info.input_channels = setup_info.output_channels;
     effect.init_channels(setup_info.input_channels, setup_info.output_channels);
 
     // Sample-accurate control ports need their per-buffer storage reserved
     // before process() (else the effect reads unallocated `values` arrays).
-    if constexpr(sizeof(control_buffers) > 1)
-      control_buffers.reserve_space(effect, buffer_size);
+    control_buffers.reserve_space(effect, buffer_size);
 
     // Setup buffers for storing MIDI messages
     if constexpr(midi_in_info::size > 0)
@@ -289,9 +359,15 @@ struct SimpleAudioEffect : clap_plugin
       if(!outputs[i])
         outputs[i] = trash_buffer<samples_t>();
 
-    processor.process(
-        effect, avnd::span<samples_t*>{inputs, std::size_t(in_N)},
-        avnd::span<samples_t*>{outputs, std::size_t(out_N)}, process.frames_count);
+    const avnd::span<samples_t*> in{inputs, std::size_t(in_N)};
+    const avnd::span<samples_t*> out{outputs, std::size_t(out_N)};
+    if constexpr(requires { typename T::tick; } && requires(typename T::tick t) {
+                   t.start_position_in_quarters;
+                   t.end_position_in_quarters;
+                 })
+      processor.process(effect, in, out, musical_tick{process, sample_rate});
+    else
+      processor.process(effect, in, out, process.frames_count);
   }
 
   // Scratch rows substituted for null host channel pointers. Sized in
@@ -321,8 +397,7 @@ struct SimpleAudioEffect : clap_plugin
   void process(const clap_process& process)
   {
     // Clear the sample-accurate control out ports
-    if constexpr(sizeof(control_buffers) > 1)
-      control_buffers.clear_outputs(this->effect);
+    control_buffers.clear_outputs(this->effect);
 
     // Clear the midi out ports
     midi.clear_outputs(this->effect);
@@ -332,8 +407,8 @@ struct SimpleAudioEffect : clap_plugin
 
     // Process the audio
     {
-      int in_N = avnd::input_channels<T>(2);
-      int out_N = avnd::output_channels<T>(2);
+      int in_N = input_width;
+      int out_N = output_width;
 
       // SUPPORTS_64BITS is a per-process() negotiation: the host decides
       // each call which of data32 / data64 it filled. Read what is actually
@@ -379,8 +454,7 @@ struct SimpleAudioEffect : clap_plugin
     process_out_events(process);
 
     // Clear the sample-accurate control in ports
-    if constexpr(sizeof(control_buffers) > 1)
-      control_buffers.clear_inputs(this->effect);
+    control_buffers.clear_inputs(this->effect);
 
     // Clear the midi in ports
     midi.clear_inputs(this->effect);
@@ -404,7 +478,7 @@ struct SimpleAudioEffect : clap_plugin
     }
   }
 
-  void process_param(const clap_event_param_value& p)
+  void process_param(const clap_event_param_value& p, int frame = -1)
   {
     // Parameter ids are the RAW field indices (as advertised by
     // get_param_info) and values are PLAIN, in the [min_value, max_value]
@@ -415,10 +489,23 @@ struct SimpleAudioEffect : clap_plugin
     for(auto state : this->effect.full_state())
       param_in_info::for_nth_raw(
           state.inputs, p.param_id, [&]<typename C>(C& field) {
-            if constexpr(requires {
-                           field.value = avnd::map_control_from_double<C>(p.value);
-                         })
+            if constexpr(requires { field.value = avnd::map_control_from_double<C>(p.value); })
+            {
               field.value = avnd::map_control_from_double<C>(p.value);
+              if constexpr(avnd::dynamic_sample_accurate_parameter_port<C>)
+              {
+                if(frame >= 0) field.values[frame] = field.value;
+              }
+              else if constexpr(avnd::linear_sample_accurate_parameter_port<C>)
+              {
+                if(frame >= 0 && field.values) field.values[frame] = field.value;
+              }
+            }
+            else if constexpr(avnd::dynamic_sample_accurate_parameter_port<C>
+                              && requires { field.values[frame].emplace(); })
+            {
+              if(frame >= 0 && p.value >= .5) field.values[frame].emplace();
+            }
           });
   }
 
@@ -476,8 +563,9 @@ struct SimpleAudioEffect : clap_plugin
 
         case CLAP_EVENT_PARAM_VALUE: {
           // Event type ids are only meaningful within the core namespace.
-          if(ev->space_id == CLAP_CORE_EVENT_SPACE_ID)
-            process_param(*((clap_event_param_value_t*)ev));
+          if(ev->space_id == CLAP_CORE_EVENT_SPACE_ID && ev->time < p.frames_count
+             && ev->time < uint32_t(buffer_size))
+            process_param(*reinterpret_cast<const clap_event_param_value_t*>(ev), int(ev->time));
           break;
         }
         case CLAP_EVENT_PARAM_MOD:

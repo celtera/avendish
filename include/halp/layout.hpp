@@ -61,6 +61,7 @@ enum class colors
   editable_value_light,
   editable_value_mid,
   editable_value_dark,
+  waveform,
 };
 
 // Where a container places its children across the free space of their cell,

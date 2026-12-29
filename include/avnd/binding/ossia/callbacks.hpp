@@ -16,7 +16,14 @@ template <typename Self, std::size_t Idx, typename Field, typename R, typename..
 struct do_callback<Self, Idx, Field, R, Args...>
 {
   Self& self;
-  Field& field;
+  // Resize can move the first processor. Resolve its current field when called.
+  Field& field() const noexcept
+  {
+    if constexpr(requires { self.impl.full_state(0); })
+      return avnd::pfr::get<Idx>(self.impl.full_state(0).outputs);
+    else
+      return avnd::pfr::get<Idx>(self.impl.outputs());
+  }
   R operator()(Args... args)
   {
     // Idx is the index of the port in the complete input array.
@@ -29,11 +36,11 @@ struct do_callback<Self, Idx, Field, R, Args...>
     else if constexpr(sizeof...(Args) == 1)
     {
       port.data.write_value(
-          to_ossia_value(field, args...), self.start_frame_for_this_tick);
+          to_ossia_value(field(), args...), self.start_frame_for_this_tick);
     }
     else
     {
-      std::vector<ossia::value> vec{to_ossia_value(field, args)...};
+      std::vector<ossia::value> vec{to_ossia_value(field(), args)...};
       port.data.write_value(std::move(vec), self.start_frame_for_this_tick);
     }
 
@@ -58,7 +65,14 @@ template <typename Self, std::size_t Idx, typename Field, typename R, typename..
 struct do_callback<Self, Idx, Field, R, Args...>
 {
   Self& self;
-  Field& field;
+  // Resize can move the first processor. Resolve its current field when called.
+  Field& field() const noexcept
+  {
+    if constexpr(requires { self.impl.full_state(0); })
+      return avnd::pfr::get<Idx>(self.impl.full_state(0).outputs);
+    else
+      return avnd::pfr::get<Idx>(self.impl.outputs());
+  }
 
   void do_call(int64_t ts)
   {
@@ -75,14 +89,14 @@ struct do_callback<Self, Idx, Field, R, Args...>
     // We need to map it to the callback index.
     ossia::value_outlet& port = tuplet::get<Idx>(self.ossia_outlets.ports);
     port.data.write_value(
-        to_ossia_value(field, std::forward<U>(u)), self.start_frame_for_this_tick + ts);
+        to_ossia_value(field(), std::forward<U>(u)), self.start_frame_for_this_tick + ts);
   }
 
   template <typename... U>
   void do_call(int64_t ts, U&&... us)
   {
     ossia::value_outlet& port = tuplet::get<Idx>(self.ossia_outlets.ports);
-    std::vector<ossia::value> vec{to_ossia_value(field, us)...};
+    std::vector<ossia::value> vec{to_ossia_value(field(), us)...};
     port.data.write_value(std::move(vec), self.start_frame_for_this_tick + ts);
   }
 

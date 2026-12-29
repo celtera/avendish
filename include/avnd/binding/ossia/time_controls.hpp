@@ -1,6 +1,11 @@
 #pragma once
+#include <avnd/binding/ossia/port_base.hpp>
 #include <avnd/introspection/input.hpp>
 
+#include <ossia/detail/small_vector.hpp>
+
+#include <array>
+#include <optional>
 #include <type_traits>
 namespace oscr
 {
@@ -25,27 +30,36 @@ struct time_control_state
   bool sync{};
 };
 
-template <typename Field>
-struct time_control_state_type;
-
-template <avnd::time_control_port Field>
-struct time_control_state_type<Field> : time_control_state
-{
-};
-
 template <typename T>
 struct time_control_input_storage
 {
+  void init(avnd::effect_container<T>&) { }
 };
 
 template <typename T>
   requires(avnd::time_control_input_introspection<T>::size > 0)
 struct time_control_input_storage<T>
 {
-  using hdl_tuple = avnd::filter_and_apply<
-      time_control_state_type, avnd::time_control_input_introspection, T>;
+  using row = std::array<time_control_state, avnd::time_control_input_introspection<T>::size>;
+  static constexpr bool replicated = independent_voice_inputs<T>;
+  std::conditional_t<replicated, ossia::small_vector<row, 2>, std::array<row, 1>> rows{};
 
-  AVND_NO_UNIQUE_ADDRESS hdl_tuple handles;
+  void init(avnd::effect_container<T>& t)
+  {
+    if constexpr(replicated)
+    {
+      // effect_container copies the first voice's inputs on channel growth.
+      // Copy their unscaled ratios too, not the last tempo's seconds.
+      const auto count = t.effect.size();
+      if(count > rows.size())
+      {
+        const row first = rows.empty() ? row{} : rows.front();
+        rows.resize(count, first);
+      }
+      else
+        rows.resize(count);
+    }
+  }
 };
 
 //! A synced time chooser's mode, the second component of its {value, mode}:
@@ -68,8 +82,6 @@ static constexpr float to_seconds(float ratio, float tempo) noexcept
 template <typename T>
 struct time_control_storage : time_control_input_storage<T>
 {
-  void init(avnd::effect_container<T>& t) { }
-
   template <std::size_t N, std::size_t NField>
   void set_tempo(
       avnd::effect_container<T>& t, avnd::predicate_index<N>, avnd::field_index<NField>,
@@ -78,28 +90,40 @@ struct time_control_storage : time_control_input_storage<T>
     if(new_tempo <= 0.)
       return;
 
-    auto& g = get<N>(this->handles);
-    if(g.sync)
+    std::size_t voice = 0;
+    for(auto state : t.full_state())
     {
-      for(auto state : t.full_state())
+      const auto& g = this->rows[voice][N];
+      if(g.sync)
       {
         auto& port = avnd::pfr::get<NField>(state.inputs);
         port.value = to_seconds(g.value, new_tempo);
         if_possible(port.update(state.effect));
       }
+      if constexpr(time_control_input_storage<T>::replicated)
+        ++voice;
     }
   }
 
   template <std::size_t NField>
   void update_control(
-      avnd::effect_container<T>& t, avnd::field_index<NField>, float value, bool sync)
+      avnd::effect_container<T>& t, avnd::field_index<NField>, float value, bool sync,
+      std::optional<std::size_t> voice = {})
   {
     static constexpr std::size_t NPred
         = avnd::time_control_input_introspection<T>::field_index_to_index(
             avnd::field_index<NField>{});
 
-    time_control_state& g = get<NPred>(this->handles);
-    g = {.value = value, .sync = sync};
+    if constexpr(time_control_input_storage<T>::replicated)
+    {
+      if(voice)
+      {
+        this->rows[*voice][NPred] = {value, sync};
+        return;
+      }
+    }
+    for(auto& row : this->rows)
+      row[NPred] = {value, sync};
   }
 };
 }

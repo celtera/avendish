@@ -417,8 +417,13 @@ bool get_property(
           static const godot::StringName fname{field_name<Idx, C, outputs_t>().data()};
           if(fname == p_name)
           {
-            r_ret = to_variant<C>(avnd::pfr::get<Idx>(effect.outputs()));
-            found = true;
+            // Like inputs, scalar properties represent the first voice.
+            for(auto state : effect.full_state())
+            {
+              r_ret = to_variant<C>(avnd::pfr::get<Idx>(state.outputs));
+              found = true;
+              break;
+            }
           }
         }
       });
@@ -520,8 +525,7 @@ void invoke_process(avnd::effect_container<T>& effect, double delta)
 template <typename T>
 struct godot_node : public godot::Node
 {
-  // mutable: _get is const but effect_container::outputs() may be non-const
-  // for monophonic audio processor specializations (coroutine-based iterator)
+  // _get is const but full_state() exposes mutable port references.
   mutable avnd::effect_container<T> effect;
 
   godot_node()

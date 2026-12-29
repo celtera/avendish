@@ -19,6 +19,11 @@ function(avnd_add_catch_test theTarget theFile)
 endfunction()
 
 if(BUILD_TESTING)
+  if(TARGET Reverser_AUDIO_EFFECT_godot)
+    set_property(TARGET Reverser_AUDIO_EFFECT_godot PROPERTY AVND_GODOT_TEST_SCRIPT
+      "${AVND_SOURCE_DIR}/tests/godot/reverser_properties.gd")
+  endif()
+
   if(NOT TARGET Catch2::Catch2WithMain)
     FetchContent_Declare(
         Catch2
@@ -52,6 +57,7 @@ if(BUILD_TESTING)
 
   avnd_add_catch_test(test_quantification tests/quantification.cpp)
   avnd_add_catch_test(test_gain tests/objects/gain.cpp)
+  avnd_add_catch_test(test_rhythm tests/objects/rhythm.cpp)
   avnd_add_catch_test(test_patternal tests/objects/patternal.cpp)
   avnd_add_catch_test(test_array_combiner tests/objects/array_combiner.cpp)
 
@@ -62,8 +68,21 @@ if(BUILD_TESTING)
     target_link_libraries(test_ossia_timed_values PRIVATE ossia::ossia)
     avnd_add_catch_test(test_ossia_midi tests/test_ossia_midi.cpp)
     target_link_libraries(test_ossia_midi PRIVATE ossia::ossia)
+    avnd_add_catch_test(test_ossia_voices tests/test_ossia_voices.cpp)
+    target_link_libraries(test_ossia_voices PRIVATE ossia::ossia)
     avnd_add_catch_test(test_ossia_audio tests/test_ossia_audio.cpp)
     target_link_libraries(test_ossia_audio PRIVATE ossia::ossia)
+
+    # The sequencer graph fixture is not installed with the public SDK.
+    get_target_property(ossia_src ossia::ossia SOURCE_DIR)
+    set(ossia_tests "${ossia_src}/../tests")
+    if(EXISTS "${ossia_tests}/Dataflow/EffectLanesRig.hpp" AND
+       EXISTS "${ossia_src}/ossia/dataflow/nodes/effect_lanes.hpp")
+      avnd_add_catch_test(test_ossia_effect_lanes tests/test_ossia_effect_lanes.cpp)
+      target_include_directories(test_ossia_effect_lanes PRIVATE
+        "${ossia_tests}" "${ossia_tests}/catch")
+      target_link_libraries(test_ossia_effect_lanes PRIVATE ossia::ossia)
+    endif()
   endif()
 
   # Polyphony: one effect instance per channel, each seeing only its own

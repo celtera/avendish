@@ -1,6 +1,9 @@
 #pragma once
 #include <avnd/binding/ossia/ossia_to_curve.hpp>
 #include <avnd/binding/ossia/value.hpp>
+#include <avnd/common/enum_reflection.hpp>
+#include <avnd/concepts/dynamic_items.hpp>
+#include <avnd/concepts/folder_items.hpp>
 #include <avnd/concepts/field_names.hpp>
 #include <avnd/concepts/generic.hpp>
 #include <avnd/concepts/parameter.hpp>
@@ -10,11 +13,13 @@
 #include <avnd/introspection/vecf.hpp>
 #include <boost/mp11/algorithm.hpp>
 #include <ossia/detail/parse_strict.hpp>
+#include <ossia/math/safe_math.hpp>
 #include <ossia/network/value/value.hpp>
 #include <ossia/network/value/value_conversion.hpp>
 
 #include <algorithm>
 #include <cmath>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string_view>
@@ -1502,34 +1507,46 @@ bool from_ossia_value(const ossia::value& src, T& dst)
 
 //! A grid is {value, unit}, or {value, unit, offset}. A plain number (a
 //! cable, an OSC message) is seconds, unit 0.
+// A scalar denotes seconds. A flat pair is one chooser, including when
+// encoded as a LIST rather than a vector. Only grids have an offset.
+inline std::optional<ossia::vec3f> chooser_value(const ossia::value& src, bool grid) noexcept
+{
+  ossia::vec3f v{};
+  if(auto* pair = src.target<ossia::vec2f>())
+    v = {(*pair)[0], (*pair)[1], 0.f};
+  else if(auto* triple = src.target<ossia::vec3f>(); grid && triple)
+    v = *triple;
+  else if(auto* list = src.target<std::vector<ossia::value>>())
+  {
+    if(list->size() != 2 && !(grid && list->size() == 3))
+      return {};
+    for(std::size_t i = 0; i < list->size(); ++i)
+    {
+      const auto& item = (*list)[i];
+      if(!item.target<int>() && !item.target<float>() && !item.target<bool>())
+        return {};
+      v[i] = ossia::convert<float>(item);
+    }
+  }
+  else if(src.target<int>() || src.target<float>() || src.target<bool>())
+    v[0] = ossia::convert<float>(src);
+  else
+    return {};
+  if(!ossia::safe_isfinite(v[0]) || !ossia::safe_isfinite(v[1]) || !ossia::safe_isfinite(v[2]))
+    return {};
+  return v;
+}
+
 template <avnd::grid_value_ish T>
 inline bool from_ossia_value(const ossia::value& src, T& dst)
 {
-  using unit_type = decltype(dst.unit);
-  switch(src.get_type())
-  {
-    case ossia::val_type::FLOAT:
-    case ossia::val_type::INT:
-    case ossia::val_type::BOOL:
-      dst.value = ossia::convert<float>(src);
-      dst.unit = unit_type(0);
-      dst.offset = 0;
-      return true;
-    case ossia::val_type::VEC3F: {
-      const auto& v = *src.target<ossia::vec3f>();
-      dst.value = v[0];
-      dst.unit = unit_type(int(std::lround(v[1])));
-      dst.offset = v[2];
-      return true;
-    }
-    default: {
-      const auto v = ossia::convert<ossia::vec2f>(src);
-      dst.value = v[0];
-      dst.unit = unit_type(int(std::lround(v[1])));
-      dst.offset = 0;
-      return true;
-    }
-  }
+  const auto v = chooser_value(src, true);
+  if(!v || (*v)[1] <= -1.5f || (*v)[1] >= 3.5f)
+    return false;
+  dst.value = (*v)[0];
+  dst.unit = decltype(dst.unit)(int(std::lround((*v)[1])));
+  dst.offset = (*v)[2];
+  return true;
 }
 
 template <std::integral T>
@@ -1827,103 +1844,149 @@ inline void from_ossia_value(Field& field, const ossia::value& src, Val& dst)
     dst = list.front();
 }
 
-//! Resolve an incoming value against a field's declared enumeration.
-template <avnd::enum_ish_parameter Field, typename Val>
-struct enum_from_ossia_visitor
+// A name-only range uses positions on the wire. A numeric pair range
+// instead carries its stored values (which may be sparse or reordered).
+// Return views into the static table, never into a transient cable message.
+template <avnd::enum_ish_parameter Field>
+struct choice_table
 {
-  static constexpr auto range = avnd::get_range<Field>();
+  using value_type = std::decay_t<decltype(Field::value)>;
+  static constexpr auto range = [] {
+    if constexpr(requires { avnd::get_range<Field>().values[0]; })
+      return avnd::get_range<Field>();
+    else
+    {
+      struct reflected
+      {
+        decltype(avnd::enum_names<value_type>()) values;
+      };
+      return reflected{avnd::enum_names<value_type>()};
+    }
+  }();
   static constexpr int count = int(std::size(range.values));
-  static_assert(count > 0);
+  static constexpr bool paired = requires { range.values[0].second; };
+  static constexpr bool named = requires { std::string_view{range.values[0]}; };
+  static constexpr bool text = std::is_convertible_v<value_type, std::string_view>;
 
-  //! Entry i's name, whether the range lists names or (name, value) pairs.
-  static std::string_view name_of(int i) noexcept
+  static constexpr decltype(auto) element(int i) noexcept
   {
-    if constexpr(requires { std::string_view{range.values[0].first}; })
-      return std::string_view{range.values[i].first};
+    if constexpr(paired)
+      return (range.values[i].second);
+    else if constexpr(!named || text)
+      return (range.values[i]);
+    else if constexpr(!avnd::has_range<Field>)
+      return value_type(avnd::enum_values<value_type>()[i]);
     else
-      return std::string_view{range.values[i]};
+      return static_cast<value_type>(i);
   }
 
-  //! What entry i stands for, in the field's own type. Direct-initialized: a
-  //! range of string_views feeds a std::string field, and that conversion is
-  //! explicit.
-  static Val value_of(int i) noexcept
+  static int index(const ossia::value& src) noexcept
   {
-    if constexpr(requires(Val v) { v = range.values[0].second; })
-      return Val(range.values[i].second);
-    else if constexpr(requires(Val v) { v = range.values[0]; })
-      return Val(range.values[i]);
+    const auto* str = src.target<std::string>();
+    if(str)
+    {
+      // As in Process::ComboBox, an actual stored string wins over a
+      // different entry's label. Labels in turn win over digit parsing.
+      if constexpr(paired && text)
+        for(int i = 0; i < count; ++i)
+          if(*str == std::string_view{element(i)})
+            return i;
+      for(int i = 0; i < count; ++i)
+      {
+        if constexpr(paired)
+        {
+          if(*str == std::string_view{range.values[i].first})
+            return i;
+        }
+        else if constexpr(named)
+        {
+          if(*str == std::string_view{range.values[i]})
+            return i;
+        }
+      }
+    }
+
+    double number{};
+    if(str)
+    {
+      if constexpr(std::is_floating_point_v<value_type> && !named)
+      {
+        const auto n = ossia::parse_strict<float>(*str);
+        if(!n)
+          return -1;
+        number = *n;
+      }
+      else
+      {
+        const auto n = ossia::parse_strict<int64_t>(*str);
+        if(!n)
+          return -1;
+        number = *n;
+      }
+    }
+    else if(auto* f = src.target<float>())
+      number = *f;
+    else if(auto* n = src.target<int>())
+      number = *n;
+    else if(auto* b = src.target<bool>())
+      number = *b;
     else
-      return static_cast<Val>(i);
-  }
+      return -1;
+    if(!ossia::safe_isfinite(number) || count == 0)
+      return -1;
 
-  //! Out of range picks the nearest entry, the way the widgets clamp.
-  static int clamp(int64_t i) noexcept
-  {
-    return int(i < 0 ? 0 : (i >= count ? count - 1 : i));
+    if constexpr(!text && !named)
+    {
+      // ossia carries a floating element as a float, including a double
+      // narrowed by a host. Compare in that same wire representation.
+      using wire = std::conditional_t<std::is_floating_point_v<value_type>, float, double>;
+      for(int i = 0; i < count; ++i)
+        if(number == static_cast<wire>(element(i)))
+          return i;
+      if constexpr(!avnd::enum_parameter<Field>)
+        return -1;
+    }
+    // The execution binding truncates fractional enum positions and clamps
+    // both ends. Bound before converting: a large float need not fit in int.
+    return int(std::clamp(number, 0., double(count - 1)));
   }
-
-  //! Position of the entry with that name, or -1.
-  static int index_of_name(std::string_view v) noexcept
-  {
-    for(int i = 0; i < count; i++)
-      if(v == name_of(i))
-        return i;
-    return -1;
-  }
-
-  //! Position a string of digits denotes, or -1. A port typed STRING -- which
-  //! is what Process::Enum sets up -- turns an incoming integer into its
-  //! digits before anyone here sees it.
-  static int index_of_digits(std::string_view v) noexcept
-  {
-    const auto parsed = ossia::parse_strict<int64_t>(v);
-    return parsed ? clamp(*parsed) : -1;
-  }
-
-  std::optional<Val> operator()(const int& v) const noexcept
-  {
-    return value_of(clamp(v));
-  }
-  std::optional<Val> operator()(const float& v) const noexcept
-  {
-    return (*this)(int(v));
-  }
-  std::optional<Val> operator()(const std::string& v) const noexcept
-  {
-    if(const int i = index_of_name(v); i >= 0)
-      return value_of(i);
-    if(const int i = index_of_digits(v); i >= 0)
-      return value_of(i);
-    return std::nullopt;
-  }
-  std::optional<Val> operator()(const auto& v) const noexcept { return std::nullopt; }
-  std::optional<Val> operator()() const noexcept { return std::nullopt; }
 };
 
 template <avnd::enum_ish_parameter Field, typename Val>
-inline void from_ossia_value(Field& field, const ossia::value& src, Val& dst)
+inline bool from_ossia_value(Field&, const ossia::value& src, Val& dst)
 {
-  using resolver = enum_from_ossia_visitor<Field, Val>;
-
-  if constexpr(avnd::enum_parameter<Field>)
+  if constexpr(avnd::folder_items_parameter<Field> || avnd::dynamic_items_parameter<Field>)
   {
-    if(auto v = src.apply(resolver{}))
-      dst = std::move(*v);
+    // The static '-' is not the runtime item list. A folder takes names or
+    // numeric strings; a dynamic index must not be clamped to that one item.
+    if(!src.target<std::string>() && !src.target<float>() && !src.target<int>())
+      return false;
+    if constexpr(std::is_integral_v<Val>)
+    {
+      if(auto* str = src.target<std::string>())
+      {
+        const auto i = ossia::parse_strict<int>(*str);
+        if(!i)
+          return false;
+        dst = *i;
+        return true;
+      }
+      if(auto* f = src.target<float>();
+         f && (!ossia::safe_isfinite(*f) || double(*f) > std::numeric_limits<int>::max()
+               || double(*f) < std::numeric_limits<int>::min()))
+        return false;
+    }
+    from_ossia_value(src, dst);
+    return true;
   }
   else
   {
-    // Entries that are themselves numbers are addressed by value, not by
-    // position. score sends that value already resolved, so it only has to be unpacked. 
-    // A name is the exception: no conversion could ever turn one into the value it stands for.
-    if(auto* str = src.target<std::string>())
-      if(const int i = resolver::index_of_name(*str); i >= 0)
-      {
-        dst = resolver::value_of(i);
-        return;
-      }
-
-    from_ossia_value(src, dst);
+    using table = choice_table<Field>;
+    const int i = table::index(src);
+    if(i < 0)
+      return false;
+    dst = table::element(i);
+    return true;
   }
 }
 

@@ -31,6 +31,7 @@ enum class color_type
   editable_value_light,
   editable_value_mid,
   editable_value_dark,
+  waveform,
 };
 
 template <typename T>
@@ -38,6 +39,7 @@ template <typename T>
 constexpr auto get_color(T t)
 {
   static_constexpr auto m = AVND_ENUM_MATCHER(
+      (color_type::waveform, waveform, Waveform),
       (color_type::darker, darker, Darker), (color_type::dark, dark, Dark),
       (color_type::mid, mid, Mid), (color_type::light, light, Light),
       (color_type::lighter, lighter, Lighter),
@@ -50,8 +52,8 @@ constexpr auto get_color(T t)
       (color_type::runtime_value_mid, runtime_value_mid, RuntimeValueMid),
       (color_type::runtime_value_dark, runtime_value_dark, RuntimeValueDark),
       (color_type::editable_value_light, editable_value_light, EditableValueLight),
-      (color_type::editable_value_mid, editable_value_light, EditableValueLight),
-      (color_type::editable_value_dark, editable_value_light, EditableValueLight));
+      (color_type::editable_value_mid, editable_value_mid, EditableValueMid),
+      (color_type::editable_value_dark, editable_value_dark, EditableValueDark));
   return m(t, color_type::mid);
 }
 

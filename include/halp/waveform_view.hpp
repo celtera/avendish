@@ -2,10 +2,18 @@
 
 /* SPDX-License-Identifier: GPL-3.0-or-later OR BSL-1.0 OR CC0-1.0 OR CC-PDCC OR 0BSD */
 
+#include <span>
 #include <string>
 
 namespace halp
 {
+//! Equally spaced min/max bins of a mono recording. Borrowed only for the
+//! draw_waveform call; no audio-thread storage or file handle is shared.
+struct live_waveform_view
+{
+  std::span<const float> minimum, maximum;
+};
+
 /**
  * A sound file drawn by the host, for custom widgets.
  *
