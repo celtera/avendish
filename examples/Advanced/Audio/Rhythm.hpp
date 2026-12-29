@@ -368,11 +368,13 @@ struct History
   std::vector<double> data;
   double rate{};
   int capacity{};
-  void prepare(halp::setup setup, int banks)
+  void prepare(halp::setup setup, int banks, int historySeconds = 8)
   {
     rate = setup.rate;
-    capacity = int(8 * rate);
-    data.resize(std::size_t(capacity) * banks);
+    capacity = int(historySeconds * rate);
+    // Extra history is only needed before the read head. The look-back guard
+    // and the independent loop copy each hold at most one eight-second slice.
+    data.resize(capacity + std::size_t(8 * rate) * (banks - 1));
   }
   int length(double seconds) const noexcept
   {

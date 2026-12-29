@@ -47,6 +47,7 @@ struct TapeStop
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_actions_item<rhythm::MotorMeter> display;
@@ -54,26 +55,33 @@ struct TapeStop
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::brake, halp::label_as("Brake")> brake;
-      halp::control<&ins::down, halp::label_as("Stop Time")> down;
-      halp::control<&ins::up, halp::label_as("Start Time")> up;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::curve> curve;
-      halp::control<&ins::minimum, halp::label_as("Minimum Speed")> minimum;
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row2;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Motor")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::down, halp::label_as("Stop Time")> down;
+          halp::control<&ins::up, halp::label_as("Start Time")> up;
+          halp::control<&ins::brake, halp::label_as("Brake")> brake;
+          halp::control<
+              &ins::minimum,
+              halp::look{
+                  .label = "Minimum Speed",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              minimum;
+          halp::control<&ins::curve, rhythm::compact> curve;
+        } grid;
+      } motor;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
   rhythm::LiveTape tape;
   void prepare(halp::setup setup) { tape.prepare(setup, 1); }

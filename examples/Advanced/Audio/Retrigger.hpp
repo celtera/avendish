@@ -110,6 +110,7 @@ struct Retrigger
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_actions_item<rhythm::Display> display;
@@ -117,50 +118,96 @@ struct Retrigger
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::freeze> freeze;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::capture> capture;
-      halp::control<&ins::direction> direction;
-      halp::control<&ins::routing> routing;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::initial, halp::label_as("Start Period")> initial;
-      halp::control<&ins::final, halp::label_as("End Period")> final;
-      halp::control<&ins::transition> transition;
-      halp::control<&ins::curve, halp::label_as("Rate Curve")> curve;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::ramp> ramp;
-      halp::control<&ins::sourceTime> sourceTime;
-      halp::control<&ins::attack> attack;
-      halp::control<&ins::release> release;
-    } envelope;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::repeats> repeats;
-      halp::control<&ins::decay> decay;
-      halp::control<&ins::pitch, halp::label_as("Pitch (st)")> pitch;
-      halp::control<&ins::pitchStep, halp::label_as("Step (st)")> pitchStep;
-    } row3;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::scale> pitchScale;
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row4;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Source")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 1)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::freeze> freeze;
+          halp::control<&ins::capture, rhythm::menu> capture;
+          halp::control<&ins::sourceTime> sourceTime;
+        } grid;
+      } source;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Repeat")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::initial, halp::label_as("Start Period")> initial;
+          halp::control<&ins::final, halp::label_as("End Period")> final;
+          halp::control<&ins::transition> transition;
+          halp::control<
+              &ins::curve,
+              halp::look{
+                  .label = "Rate Curve",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              curve;
+          halp::control<&ins::ramp, rhythm::menu> ramp;
+          halp::control<&ins::repeats> repeats;
+          halp::control<&ins::decay, rhythm::compact> decay;
+        } grid;
+      } repeat;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Pitch")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<
+              &ins::pitch,
+              halp::look{
+                  .label = "Pitch (st)",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              pitch;
+          halp::control<
+              &ins::pitchStep,
+              halp::look{
+                  .label = "Step (st)",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              pitchStep;
+          halp::control<&ins::direction, rhythm::menu> direction;
+          halp::control<&ins::scale, rhythm::menu> pitchScale;
+        } grid;
+      } pitch;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Envelope")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 1)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::routing, rhythm::menu> routing;
+          halp::control<&ins::attack> attack;
+          halp::control<&ins::release> release;
+        } grid;
+      } envelope;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
 
   rhythm::LiveTape tape;

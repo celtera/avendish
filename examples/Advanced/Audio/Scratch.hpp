@@ -22,7 +22,7 @@ struct Scratch
     rhythm::Audio audio{};
     rhythm::Active active;
     halp::time_chooser<"Time", halp::range{0.001, 4., 0.25}, halp::bar_sync::pulse> time;
-    halp::accurate<halp::hslider_f32<"Position", halp::range{0., 1., 0.}>> position;
+    halp::accurate<halp::hslider_f32<"Position", halp::range{0., 1., 0.5}>> position;
     halp::time_chooser<"Glide", halp::range{0., 1., 0.02}> glide;
     rhythm::Mix mix;
     rhythm::Trigger trigger;
@@ -32,8 +32,8 @@ struct Scratch
     {
       halp_meta(
           description,
-          "Hold the needle for Position automation. Otherwise drag the waveform to "
-          "scratch and release to hear live audio.")
+          "Keep the slice between Position events. Otherwise each event scrubs for "
+          "the glide duration, and releasing the waveform returns to live audio.")
     } touch;
     struct : halp::hslider_f32<"Limit", halp::range{0., 16., 0.}>
     {
@@ -54,6 +54,7 @@ struct Scratch
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     struct bus : rhythm::PreviewBus<ui>
     {
@@ -68,25 +69,26 @@ struct Scratch
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::touch, halp::label_as("Hold")> touch;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::time> time;
-      halp::control<&ins::glide> glide;
-      halp::control<&ins::limit> limit;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row2;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Scrub")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::touch, halp::label_as("Hold")> touch;
+          halp::control<&ins::time> time;
+          halp::control<&ins::glide> glide;
+          halp::control<&ins::limit, rhythm::compact> limit;
+        } grid;
+      } scrub;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
 
   static constexpr bool independent_loop = true;
@@ -94,19 +96,31 @@ struct Scratch
   void prepare(halp::setup setup)
   {
     grabbed = touching = false;
+    hand = .5;
+    reset();
     tape.prepare(setup);
   }
 
-  double hand{}, playhead{}, target{}, velocity{};
+  double hand{.5}, parked{.5}, playhead{}, target{}, velocity{};
   int remaining{};
-  bool touching{}, grabbed{};
+  bool touching{}, grabbed{}, automated{};
   void process_message(bool on) noexcept { grabbed = on; }
   rhythm::Slice slice;
+  void release() noexcept
+  {
+    // Keep the reached position (not the requested endpoint) when a gesture
+    // interrupts Glide. The next capture need not have the same duration.
+    if(slice.size > 1)
+      parked = playhead / (slice.size - 1);
+    slice = {};
+    remaining = 0;
+    automated = false;
+    tape.saved = 0;
+  }
   void reset() noexcept
   {
-    slice = {};
-    playhead = target = velocity = 0.;
-    remaining = 0;
+    release();
+    parked = outputs.position.value = .5;
   }
 
   using tick = halp::tick_musical;
@@ -118,18 +132,26 @@ struct Scratch
       hand = inputs.position.value;
     const int glide = int(std::round(rhythm::frames(inputs.glide, tape.history.rate)));
     tape.render(*this, t, [&](int i, auto emit) {
+      bool moved{};
       while(event != events.end() && event->first <= i)
       {
-        hand = event->second;
+        if(halp::safe_isfinite(event->second))
+        {
+          hand = std::clamp<double>(event->second, 0., 1.);
+          moved = true;
+        }
         ++event;
       }
       touching = rhythm::switched(inputs.touch, i, touching);
-      if(!touching && !grabbed)
+      if(touching || grabbed)
+        automated = false;
+      else if(moved)
+        automated = hand != (slice.size > 1 ? playhead / (slice.size - 1) : parked);
+      if(!touching && !grabbed && !automated)
       {
         if(slice.size)
         {
-          reset();
-          tape.saved = 0;
+          release();
           tape.playback.jump();
         }
         outputs.speed.value = 1.;
@@ -140,6 +162,7 @@ struct Scratch
       {
         if(!tape.capture(slice, inputs.time, inputs.audio, i, emit))
           return;
+        playhead = target = parked * (slice.size - 1);
         outputs.capture(i);
         tape.playback.jump();
       }
@@ -154,6 +177,7 @@ struct Scratch
               int(std::ceil(
                   std::abs(target - playhead) / std::max(.01f, inputs.limit.value))));
         velocity = (target - playhead) / remaining;
+        tape.playback.limit_fade(remaining);
       }
       if(remaining > 0)
       {
@@ -163,9 +187,12 @@ struct Scratch
         outputs.position.value = playhead / std::max(1, slice.size - 1);
         outputs.speed.value = velocity;
         emit(tape.read(slice, playhead, velocity));
+        if(!remaining)
+          automated = false;
       }
       else
       {
+        automated = false;
         outputs.speed.value = 0.;
         // A stopped hand produces silence, not a held DC sample.
         emit(0.);

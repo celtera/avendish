@@ -75,9 +75,12 @@ struct TimeShaper
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     struct Curve : halp::control<&ins::shape>
     {
+      halp_meta(curve_width, 400.)
+      halp_meta(curve_height, 172.)
       rhythm::Preview peaks;
       std::function<void(
           std::span<const float>, std::span<const float>, float, float, int)>
@@ -101,48 +104,64 @@ struct TimeShaper
       const auto& peaks = shape.peaks;
       if(shape.preview)
         shape.preview(
-            peaks.minimum, peaks.waveform, peaks.active ? peaks.phase : -1.f,
-            peaks.active ? peaks.cursor : -1.f, row2.snap.value);
+            peaks.view().minimum, peaks.view().maximum, peaks.active ? peaks.phase : -1.f,
+            peaks.active ? peaks.cursor : -1.f, controls.timing.grid.snap.value);
     }
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::freeze> freeze;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::mapping> mapping;
-      halp::control<&ins::reverse> reverse;
-      halp::control<&ins::manual> manual;
+      rhythm::PlaySection<ins> play;
       struct
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Mapping")
+        struct
         {
-          return halp::enabled_when<&ins::manual, true>{};
-        }
-        halp::control<&ins::position, halp::label_as("Override Value")> position;
-      } positionGroup;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::cycle> cycle;
-      halp::control<&ins::history> history;
-      halp::control<&ins::offset> offset;
-      halp::control<&ins::snap> snap;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row3;
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::mapping, rhythm::menu> mapping;
+          halp::control<&ins::reverse> reverse;
+          halp::control<&ins::manual> manual;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::manual, true>{};
+            }
+            halp::control<
+                &ins::position,
+                halp::look{
+                    .label = "Override Value",
+                    .size = halp::control_size::compact,
+                    .widget = halp::control_widget::knob}>
+                position;
+          } positionGroup;
+        } grid;
+      } mapping;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Timing")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::cycle> cycle;
+          halp::control<&ins::history> history;
+          halp::control<&ins::offset, rhythm::compact> offset;
+          halp::control<&ins::snap> snap;
+          halp::control<&ins::freeze> freeze;
+        } grid;
+      } timing;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
   rhythm::LiveTape tape;
   void prepare(halp::setup setup) { tape.prepare(setup); }

@@ -119,6 +119,98 @@ struct Sinc
   }
 };
 
+// Audio-thread-only summaries. Each recording head dirties one 16-frame block.
+// Closing it replaces the previous extrema (including on overdub and wrap),
+// then reduces at most two groups of 16. The UI only receives the final bins.
+struct TapePeaks
+{
+  struct Peak
+  {
+    float low{1.f}, high{-1.f};
+    void add(Peak p) noexcept
+    {
+      low = std::min(low, p.low);
+      high = std::max(high, p.high);
+    }
+    void sample(double v) noexcept
+    {
+      const float s = bounded(v, -1., 1.);
+      add({s, s});
+    }
+  };
+  std::array<std::vector<Peak>, 3> levels;
+  int recording{-1}, copying{-1};
+
+  void prepare(std::size_t count)
+  {
+    recording = copying = -1;
+    for(auto& level : levels)
+    {
+      count = (count + 15) / 16;
+      level.assign(count, {});
+    }
+  }
+
+  void flush(const History& history, int& dirty) noexcept
+  {
+    if(dirty < 0)
+      return;
+    int block = std::exchange(dirty, -1);
+    Peak p;
+    const int end = std::min(16 * (block + 1), int(history.data.size()));
+    for(int i = block * 16; i < end; ++i)
+      p.sample(history.data[i]);
+    levels[0][block] = p;
+    for(int l = 1; l < int(levels.size()); ++l)
+    {
+      block /= 16;
+      const auto& children = levels[l - 1];
+      const int last = std::min(16 * (block + 1), int(children.size()));
+      Peak parent;
+      for(int i = block * 16; i < last; ++i)
+        parent.add(children[i]);
+      levels[l][block] = parent;
+    }
+  }
+
+  void write(History& history, int frame, double value, int& dirty) noexcept
+  {
+    if(dirty != frame / 16)
+    {
+      flush(history, dirty);
+      dirty = frame / 16;
+    }
+    history[frame] = value;
+  }
+
+  void range(const History& history, int first, int end, Peak& result) const noexcept
+  {
+    // Reduce only complete buckets. Partial buckets at either edge must
+    // never expose samples from a neighbouring slice or an earlier take.
+    for(int l = 0; first < end; ++l)
+    {
+      const auto take = [&](int i) {
+        if(l == 0)
+          result.sample(history.data[i]);
+        else
+          result.add(levels[l - 1][i]);
+      };
+      if(l == int(levels.size()))
+      {
+        while(first < end)
+          take(first++);
+        break;
+      }
+      while(first < end && first % 16)
+        take(first++);
+      while(first < end && end % 16)
+        take(--end);
+      first /= 16;
+      end /= 16;
+    }
+  }
+};
+
 struct LiveTape
 {
   struct Head
@@ -131,6 +223,15 @@ struct LiveTape
   Head head, previousHead, outgoing;
   const Sinc* filter{};
   History history;
+  TapePeaks peaks;
+  void cache(int offset, double value) noexcept
+  {
+    peaks.write(history, ring + offset, value, peaks.copying);
+  }
+  void record(int pos, double value) noexcept
+  {
+    peaks.write(history, pos, value, peaks.recording);
+  }
   Playback playback;
   int write{}, available{}, ring{};
   bool held{}, paused{};
@@ -143,7 +244,7 @@ struct LiveTape
   {
     if(saved < slice.size)
     {
-      history[ring + saved] = history[(slice.start + saved) % ring];
+      cache(saved, history[(slice.start + saved) % ring]);
       ++saved;
     }
   }
@@ -165,11 +266,13 @@ struct LiveTape
     available = -1;
   }
 
-  void prepare(halp::setup setup, int banks = 2)
+  void prepare(halp::setup setup, int banks = 2, int historySeconds = 8)
   {
     filter = &Sinc::table();
     this->banks = banks;
-    history.prepare(setup, banks);
+    history.prepare(setup, banks, historySeconds);
+    peaks.prepare(history.data.size());
+    preview_in = 0;
     ring = 0;
     playback.prepare(setup.rate);
   }
@@ -269,6 +372,37 @@ struct LiveTape
     return sample(h) * h.gain + (h.add ? dry : 0.);
   }
 
+  void envelope(Slice s, Preview& p) noexcept
+  {
+    peaks.flush(history, peaks.recording);
+    peaks.flush(history, peaks.copying);
+    p.recorded = true;
+    constexpr int bins = Preview::bins;
+    for(int j = 0; j < bins; ++j)
+    {
+      int offset = int(int64_t(j) * s.size / bins);
+      const int end = std::max(offset + 1, int(int64_t(j + 1) * s.size / bins));
+      TapePeaks::Peak result;
+      // A slice may straddle both the rolling ring and the growing copy.
+      if(s.start == ring || offset < saved)
+      {
+        const int to = s.start == ring ? end : std::min(end, saved);
+        peaks.range(history, ring + offset, ring + to, result);
+        offset = to;
+      }
+      if(offset < end)
+      {
+        const int start = address(s, offset);
+        const int stop = start + end - offset;
+        peaks.range(history, start, std::min(stop, ring), result);
+        if(stop > ring)
+          peaks.range(history, 0, stop - ring, result);
+      }
+      p.minimum[j] = result.low;
+      p.waveform[j] = result.high;
+    }
+  }
+
   int preview_in{};
   void preview(auto& fx, int frames) noexcept
   {
@@ -276,6 +410,8 @@ struct LiveTape
       return;
     preview_in = std::max(1, int(history.rate / 30));
     Preview p;
+    if constexpr(requires { fx.duration_choices(); })
+      p.durationChoices = fx.duration_choices();
     p.active = playback.active;
     p.bypassed = !p.active;
     p.pending = playback.pending;
@@ -323,7 +459,7 @@ struct LiveTape
       }
       if constexpr(requires { fx.grabbed; })
       {
-        if(!fx.grabbed && !fx.touching)
+        if(!s.size && !fx.grabbed && !fx.touching)
         {
           s = previous(std::clamp(available, 0, length(fx.inputs.time)));
           p.state = Preview::Ready;
@@ -355,18 +491,7 @@ struct LiveTape
           s = {ring, fx.length};
       }
       if(s.size && (p.active || p.held) && available >= 0)
-        for(int j = 0; j < int(p.waveform.size()); ++j)
-        {
-          for(int k = 0; k < 8; ++k)
-          {
-            const int offset
-                = int((8 * j + k) * int64_t(s.size) / (8 * p.waveform.size()));
-            const int idx = s.start == ring ? ring + offset : address(s, offset);
-            const float v = bounded(history[idx], -1., 1.);
-            p.minimum[j] = std::min(p.minimum[j], v);
-            p.waveform[j] = std::max(p.waveform[j], v);
-          }
-        }
+        envelope(s, p);
     }
     fx.send_message(p);
   }
@@ -383,7 +508,7 @@ struct LiveTape
       head = previousHead = outgoing = {};
       write = 0;
       available = -1;
-      ring = std::min(banks, 2) * history.capacity;
+      ring = history.capacity + (banks > 1 ? int(8 * history.rate) : 0);
       saved = 0;
       if constexpr(separate)
         ring = history.capacity;
@@ -455,7 +580,7 @@ struct LiveTape
           write = 0;
         if(available < history.capacity)
           ++available;
-        history[write] = p.audio[i];
+        record(write, p.audio[i]);
       }
       paused = pause;
       if constexpr(requires { fx.outputs.frozen; })

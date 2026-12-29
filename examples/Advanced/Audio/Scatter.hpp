@@ -3,8 +3,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "LiveTape.hpp"
-
-#include <random>
+#include "SliceRandom.hpp"
 
 namespace ao
 {
@@ -57,6 +56,7 @@ struct Scatter
     rhythm::Scale scale;
     halp::spinbox_i32<"Look Back", halp::range{1., 16., 1.}> lookBack;
     halp::hslider_f32<"Length Jitter", halp::range{0., 1., 0.}> jitter;
+    rhythm::StereoSpread spread;
   } inputs;
   struct
   {
@@ -71,6 +71,7 @@ struct Scatter
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_actions_item<rhythm::Display> display;
@@ -78,59 +79,118 @@ struct Scatter
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::freeze> freeze;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::lookBack> lookBack;
-      halp::control<&ins::jitter> jitter;
-    } variation;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::grid> grid;
-      halp::control<&ins::seed> seed;
-      halp::control<&ins::protect, halp::label_as("Protect Every N")> protect;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::chance, halp::label_as("Scatter Chance")> chance;
-      halp::control<&ins::repeat, halp::label_as("Ratchet Chance")> repeat;
-      halp::control<&ins::reverse, halp::label_as("Reverse Chance")> reverse;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::ratchets> ratchets;
-      halp::control<&ins::randomCount> randomCount;
-    } row3;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::pitch, halp::label_as("Pitch Chance")> pitch;
-      halp::control<&ins::semitones, halp::label_as("Pitch (st)")> semitones;
-      halp::control<&ins::pitchGrid, halp::label_as("Pitch Interval")> pitchGrid;
-      halp::control<&ins::randomPitch> randomPitch;
-    } row4;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::scale> pitchScale;
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row5;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Source")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::freeze> freeze;
+          halp::control<&ins::grid> grid;
+          halp::control<&ins::lookBack> lookBack;
+          halp::control<&ins::jitter, rhythm::compact> jitter;
+          halp::control<&ins::protect, halp::label_as("Protect Every N")> protect;
+        } grid;
+      } source;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Chance")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<
+              &ins::chance,
+              halp::look{
+                  .label = "Scatter Chance",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              chance;
+          halp::control<
+              &ins::repeat,
+              halp::look{
+                  .label = "Ratchet Chance",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              repeat;
+          halp::control<
+              &ins::reverse,
+              halp::look{
+                  .label = "Reverse Chance",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              reverse;
+          halp::control<
+              &ins::pitch,
+              halp::look{
+                  .label = "Pitch Chance",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              pitch;
+          halp::control<&ins::seed> seed;
+          halp::control<&ins::spread, rhythm::compact> spread;
+        } grid;
+      } chance;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Ratchets")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 1)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::ratchets> ratchets;
+          halp::control<&ins::randomCount> randomCount;
+        } grid;
+      } ratchets;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Pitch")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<
+              &ins::semitones,
+              halp::look{
+                  .label = "Pitch (st)",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              semitones;
+          halp::control<&ins::pitchGrid, halp::label_as("Pitch Interval")> pitchGrid;
+          halp::control<&ins::randomPitch> randomPitch;
+          halp::control<&ins::scale, rhythm::menu> pitchScale;
+        } grid;
+      } pitch;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
 
   rhythm::LiveTape tape;
-  void prepare(halp::setup setup) { tape.prepare(setup); }
+  void prepare(rhythm::ChannelSetup setup)
+  {
+    random.channel = setup.subinstance;
+    tape.prepare(setup);
+  }
 
-  std::minstd_rand random;
+  rhythm::SliceRandom random;
   rhythm::Slice slice;
   int seed{}, frame{}, length{}, count{}, step{};
   bool freeze_ready() const noexcept
@@ -143,11 +203,6 @@ struct Scatter
     seed = inputs.seed.value;
     random.seed(seed);
     frame = length = step = 0;
-  }
-
-  bool toss(double probability) noexcept
-  {
-    return (random() - random.min()) < probability * (random.max() - random.min() + 1.);
   }
 
   using tick = halp::tick_musical;
@@ -163,19 +218,21 @@ struct Scatter
         tape.playback.jump();
         frame = 0;
         slice = {};
+        const auto [chance, source, repeat, ratchets, jitter, pitchChance, shift, reverse]
+            = random.step<8>(inputs.spread.value);
         const bool protect
             = inputs.protect.value > 0 && step % inputs.protect.value == 0;
         step = inputs.protect.value > 0 ? (step + 1) % inputs.protect.value : 0;
-        if(!protect && tape.available >= length && toss(inputs.chance.value))
+        if(!protect && tape.available >= length && chance < inputs.chance.value)
         {
           const int choices = std::min(
               tape.available / length, std::clamp(inputs.lookBack.value, 1, 16));
-          slice = tape.previous(length, choices > 1 ? 1 + random() % choices : 1);
-          if(toss(inputs.repeat.value))
+          slice = tape.previous(length, 1 + int(source * choices));
+          if(repeat < inputs.repeat.value)
           {
             count = std::clamp(inputs.ratchets.value, 2, 16);
             if(inputs.randomCount.value)
-              count = 2 + random() % (count - 1);
+              count = 2 + int(ratchets * (count - 1));
             count = std::min(count, length);
             slice.size = std::max(1, length / count);
           }
@@ -183,17 +240,16 @@ struct Scatter
             slice.size = std::max(
                 1, int(slice.size
                        * (1.
-                          - rhythm::bounded(inputs.jitter, 0., 1.) * random()
-                                / random.max())));
-          double pitch = toss(inputs.pitch.value) ? inputs.semitones.value : 0.;
+                          - rhythm::bounded(inputs.jitter, 0., 1.) * jitter)));
+          double pitch = pitchChance < inputs.pitch.value ? inputs.semitones.value : 0.;
           const int grid = std::clamp(inputs.pitchGrid.value, 1, 12);
           if(inputs.randomPitch.value)
-            pitch *= 2. * random() / random.max() - 1.;
+            pitch *= 2. * shift - 1.;
           pitch = inputs.scale.snap(grid * std::round(pitch / grid));
           speed = halp::safe_isfinite(pitch)
                       ? std::exp2(std::clamp(pitch, -24., 24.) / 12.)
                       : 1.;
-          if(toss(inputs.reverse.value))
+          if(reverse < inputs.reverse.value)
             speed = -speed;
           position = speed < 0. ? slice.size - 1 : 0.;
         }

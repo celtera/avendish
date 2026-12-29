@@ -49,6 +49,7 @@ struct TapeRewind
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_actions_item<rhythm::Display> display;
@@ -56,31 +57,53 @@ struct TapeRewind
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::range, halp::label_as("History")> range;
-      halp::control<&ins::ramp> ramp;
-      halp::control<&ins::end> end;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::initial, halp::label_as("Start Speed")> initial;
-      halp::control<&ins::speed, halp::label_as("End Speed")> speed;
-      halp::control<&ins::curve> curve;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row3;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "History")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 1)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::range, halp::label_as("History")> range;
+          halp::control<&ins::end, rhythm::menu> end;
+        } grid;
+      } history;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Motion")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<
+              &ins::initial,
+              halp::look{
+                  .label = "Start Speed",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              initial;
+          halp::control<
+              &ins::speed,
+              halp::look{
+                  .label = "End Speed",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              speed;
+          halp::control<&ins::ramp> ramp;
+          halp::control<&ins::curve, rhythm::compact> curve;
+        } grid;
+      } motion;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
 
   static constexpr bool independent_loop = true;

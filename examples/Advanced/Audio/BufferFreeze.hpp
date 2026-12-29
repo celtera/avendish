@@ -59,6 +59,7 @@ struct BufferFreeze
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_multi_control<rhythm::WindowEdit, &ins::start, &ins::end> display;
@@ -66,33 +67,56 @@ struct BufferFreeze
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::hold> hold;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::capture> capture;
-      halp::control<&ins::time> time;
-      halp::control<&ins::speed> speed;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::start> start;
-      halp::control<&ins::end> end;
-      halp::control<&ins::overdub> overdub;
-      halp::control<&ins::feedback> feedback;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row3;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Capture")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 1)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::hold> hold;
+          halp::control<&ins::capture, rhythm::menu> capture;
+          halp::control<&ins::time> time;
+        } grid;
+      } capture;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Loop")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::start, rhythm::compact> start;
+          halp::control<&ins::end, rhythm::compact> end;
+          halp::control<&ins::speed, rhythm::compact> speed;
+        } grid;
+      } loop;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Record")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 1)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::overdub, rhythm::compact> overdub;
+          halp::control<&ins::feedback, rhythm::compact> feedback;
+        } grid;
+      } record;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
 
   rhythm::LiveTape tape;
@@ -175,8 +199,8 @@ struct BufferFreeze
         emit(speed == 0. ? 0. : seam.blend(tape, tape.read(loop, position, speed)));
         if(speed != 0. && (inputs.overdub.value || inputs.feedback.value != 1.f))
         {
-          auto& v = tape.history[(loop.start + int(position)) % tape.ring];
-          v = v * inputs.feedback.value + dry * inputs.overdub.value;
+          const int frame = (loop.start + int(position)) % tape.ring;
+          tape.record(frame, tape.history[frame] * inputs.feedback.value + dry * inputs.overdub.value);
         }
       }
       seam.advance();

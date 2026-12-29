@@ -46,6 +46,7 @@ struct VinylBrake
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_actions_item<rhythm::MotorMeter> display;
@@ -53,25 +54,26 @@ struct VinylBrake
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::stop, halp::label_as("Brake")> stop;
-      halp::control<&ins::brake, halp::label_as("Stop Time")> brake;
-      halp::control<&ins::restart, halp::label_as("Start Time")> restart;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::inertia> inertia;
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row2;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Motor")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::brake, halp::label_as("Stop Time")> brake;
+          halp::control<&ins::restart, halp::label_as("Start Time")> restart;
+          halp::control<&ins::stop, halp::label_as("Brake")> stop;
+          halp::control<&ins::inertia, rhythm::compact> inertia;
+        } grid;
+      } motor;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
   rhythm::LiveTape tape;
   void prepare(halp::setup setup) { tape.prepare(setup, 1); }

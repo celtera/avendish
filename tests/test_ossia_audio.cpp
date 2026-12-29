@@ -1,8 +1,12 @@
+#include "../examples/Advanced/Audio/BeatJuggler.hpp"
 #include "../examples/Advanced/Audio/Gater.hpp"
 #include "../examples/Advanced/Audio/HalfTime.hpp"
 #include "../examples/Advanced/Audio/TimeShaper.hpp"
 #include "../examples/Advanced/Audio/Modulator.hpp"
 #include "../examples/Advanced/Audio/Retrigger.hpp"
+#include "../examples/Advanced/Audio/Scratch.hpp"
+#include "../examples/Advanced/Audio/Scatter.hpp"
+#include "../examples/Advanced/Audio/Shuffler.hpp"
 
 #include "../examples/Advanced/Utilities/VoiceDistribute.hpp"
 #include "../examples/Advanced/Utilities/VoiceSpread.hpp"
@@ -255,7 +259,9 @@ struct harness
 
   //! One tick, with the upstream box k writing channels[k] channels, or
   //! disabled (not running) for a negative count.
-  void tick(ossia::graph_node& node, std::vector<int> channels = {}, int ramp = 0)
+  void tick(
+      ossia::graph_node& node, std::vector<int> channels = {}, int ramp = 0,
+      bool identical = false)
   {
     for(std::size_t k = 0; k < sources.size(); ++k)
     {
@@ -269,6 +275,9 @@ struct harness
           auto& ch = sources[k]->out->channel(0);
           for(int i = 0; i < token.length_sample; ++i)
             ch[token.start_sample + i] = ramp + i;
+          if(identical)
+            for(int c = 1; c < channels[k]; ++c)
+              sources[k]->out->channel(c) = ch;
         }
       }
     }
@@ -1005,7 +1014,6 @@ TEST_CASE("Invalid choices never insert default events into a split tick", "[oss
   }
 }
 
-
 TEST_CASE("Trigger masks skip silent and missing voices in a split audio tick", "[ossia][voices]")
 {
   harness h;
@@ -1229,4 +1237,195 @@ TEST_CASE("Held values are independent snapshots; resets clear them at their fra
   check(6, 19, {.8f, 0.f});
   check(7, 24, {0.f, 0.f});
   CHECK(route->root_outputs()[1]->cast<ossia::value_port>().get_data().size() == 5);
+}
+
+TEST_CASE("Beat Juggler receives MIDI within a split tick on both channels", "[ossia][audio][midi]")
+{
+  harness h;
+  auto node = h.make<ao::BeatJuggler>();
+  h.connect(node, 0);
+  h.tick(*node, {2});
+  ossia::midi_port* midi{};
+  for(auto* port : node->root_inputs())
+    if(auto* bus = port->target<ossia::midi_port>())
+      midi = bus;
+  REQUIRE(midi);
+  auto send = [&](int sample, uint8_t status, uint8_t note, uint8_t velocity) {
+    libremidi::message msg;
+    msg.bytes = {status, note, velocity};
+    msg.timestamp = sample;
+    midi->messages.push_back(libremidi::ump_from_midi1(msg));
+  };
+  auto& input = node->root_inputs()[0]->cast<ossia::audio_port>();
+  input.set_channels(2);
+  for(int c = 0; c < 2; ++c)
+  {
+    input.channel(c).assign(64, 0.);
+    auto& fx = node->impl.effect[c];
+    fx.inputs.grid.value = .001;
+    fx.inputs.grid.sync = false;
+    fx.inputs.fade.value = 0.;
+    // The write head points to the last recorded frame, not the next free slot.
+    fx.tape.available = fx.tape.write = 191;
+    for(int i = 0; i < 192; ++i)
+      fx.tape.record(i, (c + 1) * (1. + i));
+  }
+  send(10, 0x91, 38, 127);
+  send(15, 0x91, 37, 127);
+  send(16, 0x90, 38, 127);
+  send(17, 0x91, 38, 0);
+  send(18, 0x81, 37, 127);
+  send(19, 0x91, 52, 127);
+  send(28, 0x91, 38, 127);
+  node->run(h.token, {&h.state});
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  for(int c = 0; c < 2; ++c)
+  {
+    CHECK(node->impl.effect[c].number == 3);
+    CHECK(out.channel(c)[14] == (c + 1) * 148.);
+    CHECK(out.channel(c)[15] == (c + 1) * 101.);
+    CHECK(out.channel(c)[16] == (c + 1) * 54.);
+    CHECK(out.channel(c)[27] == (c + 1) * 65.);
+  }
+}
+
+TEST_CASE("Scratch: a cabled Position starts on its sample without Hold", "[ossia][audio][scratch]")
+{
+  harness h;
+  auto node = h.make<ao::Scratch>();
+  h.connect(node, 0);
+  auto positions = h.control(node, 3);
+  positions->out->type = ossia::val_type::FLOAT;
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  auto& fx = node->impl.effect.front();
+  fx.inputs.time.value = 9.f / 48000;
+  fx.inputs.time.sync = false;
+  fx.inputs.glide.value = 4.f / 48000;
+  fx.inputs.fade.value = 0.;
+  h.tick(*node, {1}, 1);
+  REQUIRE_FALSE(fx.inputs.touch.value);
+  CHECK(out.channel(0)[11] == 1.);
+  CHECK(fx.outputs.position.value == .5f);
+  // At sample 15, the previous nine samples are 13..21. Travel from
+  // the centre (17) to the end (21), then return to the current input.
+  positions->out->write_value(1.f, 15);
+  h.tick(*node, {1}, 18);
+  CHECK(out.channel(0)[14] == 21.);
+  CHECK(out.channel(0)[15] == 18.);
+  CHECK(out.channel(0)[18] == 21.);
+  CHECK(out.channel(0)[19] == 26.);
+  CHECK(fx.outputs.position.value == 1.f);
+  CHECK_FALSE(fx.inputs.touch.value);
+}
+
+TEST_CASE("Shuffler and Scatter spread seeded slice decisions, not the audio clock", "[ossia][audio][spread]")
+{
+  const auto exercise = []<typename Effect>() {
+    harness h;
+    auto node = h.make<Effect>();
+    h.connect(node, 0);
+    auto spread = h.control(node, node->root_inputs().size() - 1);
+    spread->out->type = ossia::val_type::FLOAT;
+    auto& out = node->root_outputs()[0]->template cast<ossia::audio_port>();
+    auto setup = [&] {
+      for(auto& fx : node->impl.effect)
+      {
+        auto& p = fx.inputs;
+        p.fade.value = p.repeat.value = p.pitch.value = p.reverse.value = 0.;
+        if constexpr(std::is_same_v<Effect, ao::Shuffler>)
+        {
+          p.minimum.sync = p.maximum.sync = p.range.sync = false;
+          p.minimum.value = p.maximum.value = 8.f / 48000;
+          p.range.value = 128.f / 48000;
+          p.shuffle.value = 1.;
+        }
+        else
+        {
+          p.grid.sync = false;
+          p.grid.value = 8.f / 48000;
+          p.chance.value = 1.;
+          p.lookBack.value = 16;
+        }
+      }
+    };
+    setup();
+    int start = 1;
+    auto run = [&](float value, int blocks, int channels) {
+      spread->out->clear();
+      spread->out->write_value(value, h.token.start_sample);
+      int different{}, offGrid{};
+      for(int n = 0; n < blocks; ++n)
+      {
+        h.tick(*node, {channels}, start, true);
+        start += h.token.length_sample;
+        spread->out->clear();
+        for(int i = 0; i < h.token.length_sample; ++i)
+        {
+          const int frame = i + h.token.start_sample;
+          for(int c = 1; c < channels; ++c)
+          {
+            const auto delta = out.channel(c)[frame] - out.channel(0)[frame];
+            different += (delta != 0.);
+            offGrid += (std::fmod(delta, 8.) != 0.);
+          }
+        }
+      }
+      CHECK(offGrid == 0);
+      return different;
+    };
+    CHECK(run(0.f, 16, 2) == 0);
+    const int partial = run(.5f, 256, 2);
+    const int full = run(1.f, 256, 2);
+    CAPTURE(partial, full);
+    CHECK(partial > 0);
+    CHECK(partial < full);
+    CHECK(full > 256 * 14);
+    CHECK(run(0.f, 16, 2) == 0);
+    run(0.f, 1, 1);
+    run(0.f, 1, 3);
+    setup();
+    CHECK(run(1.f, 32, 3) > 32 * 17);
+  };
+  SECTION("Shuffler") { exercise.template operator()<ao::Shuffler>(); }
+  SECTION("Scatter") { exercise.template operator()<ao::Scatter>(); }
+}
+
+TEST_CASE("Beat Juggler: one Pad cable carries timed scalar and per-voice hits", "[ossia][audio][pad]")
+{
+  harness h;
+  auto node = h.make<ao::BeatJuggler>();
+  h.connect(node, 0);
+  auto pads = h.control(node, 11);
+  h.tick(*node, {2});
+  auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  for(int c = 0; c < 2; ++c)
+  {
+    auto& fx = node->impl.effect[c];
+    fx.inputs.grid.value = .001;
+    fx.inputs.grid.sync = false;
+    fx.inputs.fade.value = 0.;
+    fx.inputs.bankSize.value = 4;
+    fx.inputs.fixed.value = true;
+    fx.tape.available = fx.tape.write = 191;
+    for(int i = 0; i < 192; ++i)
+      fx.tape.record(i, (c + 1) * (1. + i));
+  }
+  auto hit = [&](ossia::value v, double l, double r) {
+    CAPTURE(v);
+    pads->out->clear();
+    pads->out->type = v.get_type();
+    pads->out->write_value(v, 15);
+    h.tick(*node, {2});
+    CHECK(out.channel(0)[15] == l);
+    CHECK(out.channel(1)[15] == 2 * r);
+  };
+  using list = ao::voice::List;
+  hit(2, 97, 97);
+  hit(2.f, 97, 97);
+  hit(list{1, 3.75f}, 145, 49);
+  hit(list{list{}, 4}, 162, 1);
+  hit(ossia::vec2f{2.f, 1.f}, 97, 145);
+  hit(list{3}, 49, 162);
+  hit(list{0, 5}, 66, 179);
+  hit(list{}, 83, 148);
 }

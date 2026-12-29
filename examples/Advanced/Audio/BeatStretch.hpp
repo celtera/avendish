@@ -71,44 +71,57 @@ struct BeatStretch
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::beat> beat;
-      halp::control<&ins::grain, halp::label_as("Grain Size")> grain;
-      halp::control<&ins::window> window;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::sourceTime> sourceTime;
-      halp::control<&ins::jitter> jitter;
-      halp::control<&ins::spread> spread;
-      halp::control<&ins::seed> seed;
-    } source;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::stretch> stretch;
-      halp::control<&ins::pitch> pitch;
-      halp::control<&ins::overlap> overlap;
-      halp::control<&ins::transient, halp::label_as("Keep Attack")> transient;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row3;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Timing")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::beat> beat;
+          halp::control<&ins::sourceTime> sourceTime;
+          halp::control<&ins::stretch, rhythm::compact> stretch;
+          halp::control<&ins::pitch, rhythm::compact> pitch;
+        } grid;
+      } timing;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Grain")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 3)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::grain, halp::label_as("Grain Size")> grain;
+          halp::control<&ins::window, rhythm::menu> window;
+          halp::control<&ins::overlap, rhythm::compact> overlap;
+          halp::control<&ins::jitter, rhythm::compact> jitter;
+          halp::control<&ins::spread, rhythm::compact> spread;
+          halp::control<&ins::seed> seed;
+          halp::control<
+              &ins::transient,
+              halp::look{
+                  .label = "Keep Attack",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              transient;
+        } grid;
+      } grain;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
   rhythm::LiveTape tape;
   bool alternate{};

@@ -52,8 +52,8 @@ constexpr auto get_color(T t)
       (color_type::runtime_value_mid, runtime_value_mid, RuntimeValueMid),
       (color_type::runtime_value_dark, runtime_value_dark, RuntimeValueDark),
       (color_type::editable_value_light, editable_value_light, EditableValueLight),
-      (color_type::editable_value_mid, editable_value_light, EditableValueLight),
-      (color_type::editable_value_dark, editable_value_light, EditableValueLight));
+      (color_type::editable_value_mid, editable_value_mid, EditableValueMid),
+      (color_type::editable_value_dark, editable_value_dark, EditableValueDark));
   return m(t, color_type::mid);
 }
 

@@ -3,10 +3,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include "LiveTape.hpp"
+#include "SliceRandom.hpp"
 
 #include <halp/toggle_grid.hpp>
-
-#include <random>
 
 namespace ao
 {
@@ -95,6 +94,7 @@ struct Shuffler
     halp::hslider_f32<"Pitch Chance", halp::range{0., 1., 0.}> pitch;
     halp::spinbox_i32<"Pitch Range", halp::range{0., 24., 12.}> pitchRange;
     rhythm::Scope scope;
+    rhythm::StereoSpread spread;
   } inputs;
   struct
   {
@@ -109,105 +109,193 @@ struct Shuffler
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
-    using bus = rhythm::PreviewBus<ui>;
-    halp::custom_actions_item<rhythm::Display> display;
-    void stop() { display.show({}); }
-    struct
+    struct bus
     {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::freeze> freeze;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::capture> capture;
-      halp::control<&ins::minimum> minimum;
-      halp::control<&ins::maximum> maximum;
-      halp::control<&ins::range> range;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::timing> timing;
-      halp::control<&ins::mode> mode;
-      struct
+      static void process_message(ui& view, rhythm::Preview p)
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition() { return halp::enabled_when<&ins::mode, 2>{}; }
-        halp::control<&ins::slice, halp::label_as("Slice")> slice;
-      } sliceGroup;
-      halp::control<&ins::steps> steps;
-    } row2;
-    halp::custom_control<rhythm::StepEdit<8, rhythm::Steps::Weights>, &ins::weights>
-        weights;
-    halp::custom_control<rhythm::StepEdit<16, rhythm::Steps::Order>, &ins::order> order;
-    void on_control_update()
+        view.display.show(p);
+        view.set_weights(p.durationChoices);
+      }
+    };
+    struct : halp::custom_actions_item<rhythm::Display>
     {
-      weights.enabled = row2.timing.value != decltype(ins::timing)::Free;
-      order.enabled = row2.mode.value == decltype(ins::mode)::Pattern;
-      order.steps = std::clamp(row2.steps.value, 1, 16);
-      if(weights.update)
-        weights.update();
-      if(order.update)
-        order.update();
+      std::function<void(int)> durations;
+    } display;
+    void stop()
+    {
+      display.show({});
+      on_control_update();
     }
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::protect> protect;
+      rhythm::PlaySection<ins> play;
       struct
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition() { return halp::enabled_when<&ins::mode, 1>{}; }
-        halp::control<&ins::mutation, halp::label_as("Mutation")> mutation;
-      } mutationGroup;
-    } row3;
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Source")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::freeze> freeze;
+          halp::control<&ins::capture, rhythm::menu> capture;
+          halp::control<&ins::range> range;
+          halp::control<&ins::mode, rhythm::menu> mode;
+        } grid;
+      } source;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Sequence")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::steps> steps;
+          halp::control<&ins::seed> seed;
+          halp::control<&ins::spread, rhythm::compact> spread;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              using Mode = decltype(ins::mode);
+              return halp::visible_when<&ins::mode, Mode::Random, Mode::Pattern>{};
+            }
+            halp::control<&ins::distance, rhythm::compact> distance;
+          } bias;
+        } grid;
+      } sequence;
+      rhythm::OutputSection<ins> output;
+    } controls;
+    struct Editors
+    {
+      halp_meta(layout, halp::layouts::tabs)
+      halp_flag(hide_tabs);
+      halp_flag(fit_current_page);
+      static constexpr auto model = &ins::mode;
+      struct
+      {
+        halp_meta(name, "Random")
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        struct
+        {
+          halp_meta(layout, halp::layouts::hbox)
+          halp::control<&ins::shuffle, rhythm::compact> shuffle;
+          halp::control<&ins::repeat, rhythm::compact> repeat;
+          halp::control<&ins::maxRepeats> maxRepeats;
+        } row;
+      } random;
+      struct
+      {
+        halp_meta(name, "Pattern")
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp::control<&ins::mutation, rhythm::compact> mutation;
+        halp::custom_control<rhythm::StepEdit<16, rhythm::Steps::Order>, &ins::order>
+            order;
+      } pattern;
+      struct
+      {
+        halp_meta(name, "Manual")
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp::control<&ins::slice> slice;
+      } manual;
+      struct
+      {
+        halp_meta(name, "Permutation")
+        halp_meta(layout, halp::layouts::vbox)
+      } permutation;
+    } editors;
     struct
     {
-      halp_meta(layout, halp::layouts::hbox)
+      halp_meta(name, "Timing")
+      halp_meta(layout, halp::layouts::section)
+      halp_meta(background, halp::colors::background_mid)
       struct
       {
         halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition() { return halp::enabled_when<&ins::mode, 0>{}; }
-        halp::control<&ins::shuffle, halp::label_as("Shuffle")> shuffle;
-      } shuffleGroup;
+        halp::control<&ins::timing, rhythm::menu> timing;
+        struct : halp::item<&ins::minimum>
+        {
+          struct { float amount{}, sync{}; } value;
+        } minimum;
+        struct : halp::item<&ins::maximum>
+        {
+          struct { float amount{}, sync{}; } value;
+        } maximum;
+        halp::control<&ins::reverse, rhythm::compact> reverse;
+        halp::control<&ins::pitch, rhythm::compact> pitch;
+        halp::control<&ins::pitchRange> pitchRange;
+        halp::control<&ins::protect> protect;
+      } grid;
       struct
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition() { return halp::enabled_when<&ins::mode, 0>{}; }
-        halp::control<&ins::repeat, halp::label_as("Repeat")> repeat;
-      } repeatGroup;
-      struct
-      {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition() { return halp::enabled_when<&ins::mode, 0>{}; }
-        halp::control<&ins::maxRepeats, halp::label_as("Max Repeats")> maxRepeats;
-      } maxRepeatsGroup;
-      halp::control<&ins::distance> distance;
-    } row4;
-    struct
+        halp_meta(layout, halp::layouts::tabs)
+        halp_meta(selection, "durations")
+        halp_flag(hide_tabs);
+        halp_flag(fit_current_page);
+        struct
+        {
+          halp_meta(name, "Single")
+          halp_meta(layout, halp::layouts::vbox)
+        } single;
+        struct
+        {
+          halp_meta(name, "Weights")
+          halp_meta(layout, halp::layouts::vbox)
+          halp::custom_control<rhythm::StepEdit<8, rhythm::Steps::Weights>, &ins::weights>
+              weights;
+        } multiple;
+      } durations;
+    } timing;
+    void bind_selection(std::string_view name, std::function<void(int)> select)
     {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::reverse> reverse;
-      halp::control<&ins::pitch> pitch;
-      halp::control<&ins::pitchRange> pitchRange;
-      halp::control<&ins::seed> seed;
-    } row5;
-    struct
+      if(name == "durations")
+        display.durations = std::move(select);
+    }
+    void set_weights(int count)
     {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row6;
+      auto& w = timing.durations.multiple.weights;
+      if(display.durations)
+        display.durations(count > 1);
+      w.enabled = count > 1;
+      w.steps = std::max(1, count);
+      if(w.update)
+        w.update();
+    }
+    void on_control_update()
+    {
+      const auto& t = timing.grid;
+      const auto a = t.minimum.value;
+      const auto b = t.maximum.value;
+      // Mixed units depend on transport tempo. The running engine supplies the exact count.
+      const bool mixed = bool(a.sync) != bool(b.sync);
+      set_weights(
+          mixed && t.timing.value != decltype(ins::timing)::Free
+              ? 8
+              : duration_choices(t.timing.value, a.sync || b.sync, a.amount, b.amount));
+      auto& order = editors.pattern.order;
+      order.enabled = controls.source.grid.mode.value == decltype(ins::mode)::Pattern;
+      order.steps = std::clamp(controls.sequence.grid.steps.value, 1, 16);
+      if(order.update)
+        order.update();
+    }
   };
 
   rhythm::LiveTape tape;
-  std::minstd_rand random;
+  rhythm::SliceRandom random;
   int seed{}, position{}, length{}, step{}, repeats{}, number{}, sinceTrigger{};
   double speed{};
   rhythm::Slice source;
@@ -215,7 +303,11 @@ struct Shuffler
   std::array<int, 16> bag{};
   int left{}, bankCount{};
   rhythm::Slice bank{};
-  void prepare(halp::setup setup) { tape.prepare(setup, 3); }
+  void prepare(rhythm::ChannelSetup setup)
+  {
+    random.channel = setup.subinstance;
+    tape.prepare(setup, 3);
+  }
   void reset() noexcept
   {
     seed = inputs.seed.value;
@@ -230,27 +322,41 @@ struct Shuffler
     return tape.available
            >= std::max(tape.length(inputs.minimum), tape.length(inputs.maximum)) - 1;
   }
-  double draw() noexcept
+  static int duration_choices(
+      decltype(ins::timing.value) timing, bool synced, double a, double b) noexcept
   {
-    return (random() - random.min()) / double(random.max() - random.min() + 1);
+    if(timing == decltype(ins::timing)::Free
+       || (timing == decltype(ins::timing)::Automatic && !synced))
+      return 0;
+    const auto [lo, hi] = std::minmax(a, b);
+    int n = 1;
+    while(n < 8 && lo * (1 << n) <= hi + 1e-6)
+      ++n;
+    return n;
   }
-  int duration() noexcept
+  int duration_choices() const noexcept
+  {
+    return duration_choices(
+        inputs.timing.value, inputs.minimum.sync || inputs.maximum.sync,
+        rhythm::frames(inputs.minimum, tape.history.rate),
+        rhythm::frames(inputs.maximum, tape.history.rate));
+  }
+  int duration(double choice) noexcept
   {
     const auto& p = inputs;
     const double a = rhythm::frames(p.minimum, tape.history.rate),
                  b = rhythm::frames(p.maximum, tape.history.rate);
     const double lo = std::min(a, b), hi = std::max(a, b);
-    const auto quantized = p.timing.value == p.timing.Musical
-                           || (p.timing.value == p.timing.Automatic
-                               && (p.minimum.sync || p.maximum.sync));
-    if(!quantized)
-      return tape.clock.next(std::lerp(lo, hi, draw()), tape.history.capacity);
+    const int choices
+        = duration_choices(p.timing.value, p.minimum.sync || p.maximum.sync, a, b);
+    if(!choices)
+      return tape.clock.next(std::lerp(lo, hi, choice), tape.history.capacity);
     const auto& weights = p.weights.value;
     double sum = 0.;
-    for(int k = 0; k < 8 && lo * (1 << k) <= hi + 1e-6; ++k)
+    for(int k = 0; k < choices; ++k)
       sum += rhythm::bounded(weights[k], 0., 1.);
-    double ticket = draw() * sum;
-    for(int k = 0; k < 8 && lo * (1 << k) <= hi + 1e-6; ++k)
+    double ticket = choice * sum;
+    for(int k = 0; k < choices; ++k)
     {
       ticket -= rhythm::bounded(weights[k], 0., 1.);
       if(ticket < 0.)
@@ -264,11 +370,20 @@ struct Shuffler
     const int index = step;
     step = (step + 1) % std::clamp(p.steps.value, 1, 16);
     position = 0;
+    const double timing = random.common();
+    const auto [chance, repeat, pickSlice, mutate, reverse, transpose, pitch]
+        = random.step<7>(p.spread.value);
     const bool shuffle = !p.protect.value[index]
-                         && (p.mode.value != p.mode.Random || draw() < p.shuffle.value);
+                         && (p.mode.value != p.mode.Random || chance < p.shuffle.value);
+    // A repeat may differ between channels. Advance the shared grid even
+    // when this channel replays a cached slice of a different length.
+    if(p.mode.value != p.mode.Permutation)
+      left = 0;
+    if(!left)
+      length = duration(timing);
     if(shuffle && p.mode.value == p.mode.Random && source.size
        && (!p.maxRepeats.value || repeats < p.maxRepeats.value)
-       && draw() < p.repeat.value)
+       && repeat < p.repeat.value)
     {
       ++repeats;
       replay = true;
@@ -278,10 +393,6 @@ struct Shuffler
     repeats = 0;
     number = 0;
     source = {};
-    if(p.mode.value != p.mode.Permutation)
-      left = 0;
-    if(!left)
-      length = duration();
     int available = tape.available;
     if(p.capture.value == p.capture.Attack && !tape.playback.frozen)
       available = std::min(available, sinceTrigger);
@@ -300,7 +411,7 @@ struct Shuffler
           bag[j] = j + 1;
         left = bankCount;
       }
-      const int pick = int(draw() * left);
+      const int pick = int(pickSlice * left);
       number = bag[pick];
       bag[pick] = bag[--left];
       if(!shuffle)
@@ -314,21 +425,21 @@ struct Shuffler
       return;
     else if(p.mode.value == p.mode.Manual)
       number = std::clamp(p.slice.value, 1, count);
-    else if(p.mode.value == p.mode.Pattern && draw() >= p.mutation.value)
+    else if(p.mode.value == p.mode.Pattern && mutate >= p.mutation.value)
       number = std::min(
           count,
           1 + int(std::round(15. * rhythm::bounded(p.order.value[index], 0., 1.))));
     else
     {
-      const double x = draw();
+      const double x = pickSlice;
       const double bias = rhythm::bounded(p.distance.value, -1., 1.);
       number = std::min(count, 1 + int(count * (x + bias * x * (1. - x))));
     }
     if(p.mode.value != p.mode.Permutation)
       source = tape.previous(length, number);
-    speed = draw() < p.reverse.value ? -1. : 1.;
-    if(draw() < p.pitch.value)
-      speed *= rhythm::pitch_ratio(std::round((2. * draw() - 1.) * p.pitchRange.value));
+    speed = reverse < p.reverse.value ? -1. : 1.;
+    if(transpose < p.pitch.value)
+      speed *= rhythm::pitch_ratio(std::round((2. * pitch - 1.) * p.pitchRange.value));
   }
   using tick = halp::tick_musical;
   void operator()(const tick& t) noexcept
@@ -342,23 +453,28 @@ struct Shuffler
         tape.playback.jump();
         outputs.repeat(i);
       }
-      const double cursor
-          = rhythm::wrap((speed < 0. ? length - 1. : 0.) + position * speed, length);
       outputs.index.value = number;
-      outputs.position.value = source.size ? cursor / length : double(position) / length;
+      if(!source.size)
       {
-        double sample = inputs.audio[i];
-        if(source.size)
+        outputs.position.value = double(position) / length;
+        emit(inputs.audio[i]);
+      }
+      else
+      {
+        const int frame = position < source.size ? position : position % source.size;
+        const double cursor = rhythm::wrap(
+            (speed < 0. ? source.size - 1. : 0.) + frame * speed, source.size);
+        outputs.position.value = cursor / source.size;
+        // Cache the rendered slice incrementally, before its source expires.
+        if(!replay)
+          tape.cache(frame, tape.read(source, cursor, speed));
+        else
         {
-          // Cache the rendered slice incrementally, before its source expires.
-          auto& cached = tape.history[tape.ring + position];
-          if(!replay)
-            cached = tape.read(source, cursor, speed);
-          if(replay)
-            tape.head = {{tape.ring, length}, double(position), 1.};
-          sample = cached;
+          if(frame == 0 && position != 0)
+            tape.playback.jump();
+          tape.head = {{tape.ring, source.size}, double(frame), 1.};
         }
-        emit(sample);
+        emit(tape.history[tape.ring + frame]);
       }
       ++position;
       if(sinceTrigger < tape.history.capacity)

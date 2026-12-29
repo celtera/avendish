@@ -63,6 +63,7 @@ struct PitchRepeat
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_control<rhythm::StepEdit<16, rhythm::Steps::Pitch>, &ins::notes>
@@ -71,42 +72,63 @@ struct PitchRepeat
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::time> time;
-      halp::control<&ins::steps> steps;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::capture> capture;
-      halp::control<&ins::pattern> pattern;
+      rhythm::PlaySection<ins> play;
       struct
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Repeat")
+        struct
         {
-          return halp::enabled_when<&ins::pattern, false>{};
-        }
-        halp::control<&ins::semitones, halp::label_as("Step (st)")> semitones;
-      } relative;
-      halp::control<&ins::repeats> repeats;
-      halp::control<&ins::decay> decay;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::period> period;
-      halp::control<&ins::scale> pitchScale;
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row2;
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::capture, rhythm::menu> capture;
+          halp::control<&ins::time> time;
+          halp::control<&ins::period> period;
+          halp::control<&ins::repeats> repeats;
+          halp::control<&ins::decay, rhythm::compact> decay;
+        } grid;
+      } repeat;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Pitch")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::pattern> pattern;
+          halp::control<&ins::steps> steps;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::pattern, false>{};
+            }
+            halp::control<
+                &ins::semitones,
+                halp::look{
+                    .label = "Step (st)",
+                    .size = halp::control_size::compact,
+                    .widget = halp::control_widget::knob}>
+                semitones;
+          } semitonesGroup;
+          halp::control<&ins::scale, rhythm::menu> pitchScale;
+        } grid;
+      } pitch;
+      rhythm::OutputSection<ins> output;
+    } controls;
     void on_control_update()
     {
-      display.enabled = row1.pattern.value;
-      display.steps = std::clamp(row0.steps.value, 1, int(display.value.size()));
+      display.enabled = controls.pitch.grid.pattern.value;
+      display.steps
+          = std::clamp(controls.pitch.grid.steps.value, 1, int(display.value.size()));
       if(display.update)
         display.update();
     }

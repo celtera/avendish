@@ -287,3 +287,60 @@ TEST_CASE("CLAP: launch at the host beat only in All input mode", "[params][grid
   plugin->stop_processing(plugin);
   plugin->deactivate(plugin);
 }
+
+#include <examples/Advanced/Audio/BeatJuggler.hpp>
+
+TEST_CASE("Beat Juggler: CLAP notes launch the next pad at the event frame", "[midi]")
+{
+  auto fx = std::make_unique<avnd_clap::SimpleAudioEffect<ao::BeatJuggler>>(&fake_host);
+  const clap_plugin* plugin = fx.get();
+  auto* notes = static_cast<const clap_plugin_note_ports*>(
+      plugin->get_extension(plugin, CLAP_EXT_NOTE_PORTS));
+  REQUIRE(notes);
+  REQUIRE(notes->count(plugin, true) == 1);
+  REQUIRE(plugin->activate(plugin, 48000, 1, 64));
+  REQUIRE(plugin->start_processing(plugin));
+  auto& proc = fx->effect.effect.front();
+  proc.inputs.grid.value = .001;
+  proc.inputs.grid.sync = false;
+  proc.inputs.fade.value = 0.;
+  double ramp[64]{}, result[64]{};
+  double* src[]{ramp};
+  double* dst[]{result};
+  clap_audio_buffer in{.data64 = src, .channel_count = 1};
+  clap_audio_buffer out{.data64 = dst, .channel_count = 1};
+  clap_event_note note{};
+  note.header = {sizeof(note), 15, CLAP_CORE_EVENT_SPACE_ID, CLAP_EVENT_NOTE_ON, 0};
+  note.key = 37;
+  note.velocity = 1.;
+  clap_input_events events{
+      .ctx = nullptr,
+      .size = [](const clap_input_events* e) { return e->ctx ? 1u : 0u; },
+      .get = [](const clap_input_events* e, uint32_t) -> const clap_event_header* {
+        return &static_cast<clap_event_note*>(e->ctx)->header;
+      }};
+  event_list sink(0, 0.);
+  clap_process block{
+      .frames_count = 64,
+      .audio_inputs = &in,
+      .audio_outputs = &out,
+      .audio_inputs_count = 1,
+      .audio_outputs_count = 1,
+      .in_events = &events,
+      .out_events = &sink.out};
+  for(int n = 0; n < 3; ++n)
+  {
+    for(int i = 0; i < 64; ++i)
+      ramp[i] = 64 * n + i + 1;
+    plugin->process(plugin, &block);
+  }
+  events.ctx = &note;
+  plugin->process(plugin, &block);
+  // Pad 1 repeats the original 48 frames. Pad 2 starts two slices back
+  // from frame 192 + 15, not from the start of this block.
+  CHECK(result[14] == 15.);
+  CHECK(result[15] == 112.);
+  CHECK(result[16] == 113.);
+  plugin->stop_processing(plugin);
+  plugin->deactivate(plugin);
+}

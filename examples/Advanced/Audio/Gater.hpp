@@ -98,51 +98,71 @@ struct Gater
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_control<rhythm::StepEdit<64>, &ins::levels> display;
-    halp::control<&ins::ties> ties;
     void stop() { display.show({}); }
+    halp::custom_control<rhythm::Ties, &ins::ties> ties;
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::time> time;
-      halp::control<&ins::steps> steps;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::sync> sync;
-      halp::control<&ins::rotate> rotate;
-      halp::control<&ins::invert> invert;
-      halp::control<&ins::swing> swing;
-      halp::control<&ins::length, halp::label_as("Gate Length")> length;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::attack> attack;
-      halp::control<&ins::release> release;
-      halp::control<&ins::smoothing, halp::label_as("Smoothing")> smoothing;
-      halp::control<&ins::floor> floor;
-      halp::control<&ins::depth> depth;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row3;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Rhythm")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 3)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::time> time;
+          halp::control<&ins::steps> steps;
+          halp::control<&ins::sync, rhythm::menu> sync;
+          halp::control<&ins::rotate> rotate;
+          halp::control<&ins::invert> invert;
+          halp::control<&ins::swing, rhythm::compact> swing;
+        } grid;
+      } rhythm;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Gate")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 3)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::attack> attack;
+          halp::control<&ins::release> release;
+          halp::control<&ins::smoothing, halp::label_as("Smoothing")> smoothing;
+          halp::control<
+              &ins::length,
+              halp::look{
+                  .label = "Gate Length",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              length;
+          halp::control<&ins::floor, rhythm::compact> floor;
+          halp::control<&ins::depth, rhythm::compact> depth;
+        } grid;
+      } gate;
+      rhythm::OutputSection<ins> output;
+    } controls;
     void on_control_update()
     {
-      display.length = std::clamp(row1.length.value, 0.f, 1.f);
-      display.steps = std::clamp(row0.steps.value, 1, int(display.value.size()));
+      display.length = std::clamp(controls.gate.grid.length.value, 0.f, 1.f);
+      ties.steps = display.steps
+          = std::clamp(controls.rhythm.grid.steps.value, 1, int(display.value.size()));
       if(display.update)
         display.update();
+      if(ties.update)
+        ties.update();
     }
   };
 

@@ -74,6 +74,7 @@ struct Modulator
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_actions_item<rhythm::Readout> display;
@@ -81,107 +82,168 @@ struct Modulator
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::source> source;
+      rhythm::PlaySection<ins> play;
       struct
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Carrier")
+        struct
         {
-          return halp::enabled_when<&ins::source, 0>{};
-        }
-        halp::control<&ins::frequency, halp::label_as("Hz")> frequency;
-      } frequencyGroup;
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::source, rhythm::menu> source;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::source, 0, 1, 2>{};
+            }
+            halp::control<&ins::wave, rhythm::menu> wave;
+          } waveGroup;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::source, 0>{};
+            }
+            halp::control<
+                &ins::frequency,
+                halp::look{
+                    .label = "Hz",
+                    .size = halp::control_size::compact,
+                    .widget = halp::control_widget::knob}>
+                frequency;
+          } frequencyGroup;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::source, 1>{};
+            }
+            halp::control<
+                &ins::note,
+                halp::look{
+                    .label = "Note",
+                    .size = halp::control_size::compact,
+                    .widget = halp::control_widget::knob}>
+                note;
+          } noteGroup;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::source, 2>{};
+            }
+            halp::control<&ins::period, halp::label_as("Period")> period;
+          } periodGroup;
+          halp::control<
+              &ins::volume,
+              halp::look{
+                  .label = "Carrier Vol",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              volume;
+        } grid;
+      } carrier;
       struct
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Modulation")
+        struct
         {
-          return halp::enabled_when<&ins::source, 1>{};
-        }
-        halp::control<&ins::note, halp::label_as("Note")> note;
-      } noteGroup;
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 3)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::depth, rhythm::compact> depth;
+          halp::control<
+              &ins::bias,
+              halp::look{
+                  .label = "Ring to AM",
+                  .size = halp::control_size::compact,
+                  .widget = halp::control_widget::knob}>
+              bias;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::source, 0, 1, 2>{};
+            }
+            halp::control<
+                &ins::fm,
+                halp::look{
+                    .label = "FM Depth",
+                    .size = halp::control_size::compact,
+                    .widget = halp::control_widget::knob}>
+                fm;
+          } fmGroup;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::source, 0, 1, 2>{};
+            }
+            halp::control<
+                &ins::spread,
+                halp::look{
+                    .label = "Spread",
+                    .size = halp::control_size::compact,
+                    .widget = halp::control_widget::knob}>
+                spread;
+          } spreadGroup;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::source, 0, 1, 2>{};
+            }
+            halp::control<
+                &ins::start,
+                halp::look{
+                    .label = "Phase",
+                    .size = halp::control_size::compact,
+                    .widget = halp::control_widget::knob}>
+                start;
+          } startGroup;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::source, 0, 1, 2>{};
+            }
+            halp::control<&ins::glide, halp::label_as("Glide")> glide;
+          } glideGroup;
+        } grid;
+      } modulation;
       struct
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Envelope")
+        struct
         {
-          return halp::enabled_when<&ins::source, 2>{};
-        }
-        halp::control<&ins::period, halp::label_as("Period")> period;
-      } periodGroup;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::depth> depth;
-      halp::control<&ins::bias, halp::label_as("Ring to AM")> bias;
-      halp::control<&ins::volume, halp::label_as("Carrier Vol")> volume;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      struct
-      {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
-        {
-          return halp::enabled_when<&ins::source, 0, 1, 2>{};
-        }
-        halp::control<&ins::wave, halp::label_as("Wave")> wave;
-      } waveGroup;
-      struct
-      {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
-        {
-          return halp::enabled_when<&ins::source, 0, 1, 2>{};
-        }
-        halp::control<&ins::spread, halp::label_as("Spread")> spread;
-      } spreadGroup;
-      struct
-      {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
-        {
-          return halp::enabled_when<&ins::source, 0, 1, 2>{};
-        }
-        halp::control<&ins::start, halp::label_as("Phase")> start;
-      } startGroup;
-      struct
-      {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
-        {
-          return halp::enabled_when<&ins::source, 0, 1, 2>{};
-        }
-        halp::control<&ins::glide, halp::label_as("Glide")> glide;
-      } glideGroup;
-    } row3;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      struct
-      {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition()
-        {
-          return halp::enabled_when<&ins::source, 0, 1, 2>{};
-        }
-        halp::control<&ins::fm, halp::label_as("FM Depth")> fm;
-      } fmGroup;
-      halp::control<&ins::attack> attack;
-      halp::control<&ins::release> release;
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row4;
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 1)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::attack> attack;
+          halp::control<&ins::release> release;
+        } grid;
+      } envelope;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
   bool alternate{};
   void prepare(rhythm::ChannelSetup setup) noexcept

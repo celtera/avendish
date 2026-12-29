@@ -1,6 +1,7 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
 
 #include <avnd/wrappers/effect_container.hpp>
+#include <avnd/wrappers/colors.hpp>
 #include <avnd/wrappers/prepare.hpp>
 #include <avnd/wrappers/process_adapter.hpp>
 #include <catch2/catch_all.hpp>
@@ -392,7 +393,7 @@ TEST_CASE(
   p.active.values[5] = true;
   p.position.values[6] = 1.f;
   p.position.values[10] = 0.f;
-  REQUIRE(h.run(15) == std::vector<double>{1, 2, 3, 4, 5, 0, 2, 3, 4, 5, 4, 3, 2, 1, 0});
+  REQUIRE(h.run(15) == std::vector<double>{1, 2, 3, 4, 5, 0, 3.5, 4, 4.5, 5, 4, 3, 2, 1, 0});
 }
 
 TEST_CASE(
@@ -622,8 +623,8 @@ TEST_CASE(
   h.run(9);
   p.active.value = true;
   p.freeze.value = true;
-  p.pad2.values[1].emplace();
-  p.pad2.values[3].emplace();
+  p.pad.values[1] = 2.f;
+  p.pad.values[3] = 2.f;
   REQUIRE(h.run(7) == std::vector<double>{6, 2, 3, 2, 3, 4, 5});
 }
 
@@ -946,7 +947,7 @@ TEST_CASE("Scratch plays live until held, then resumes on release", "[rhythm][re
   hand.transaction.commit = [] { };
   CHECK(h.run(5) == std::vector<double>{1, 2, 3, 4, 5});
   hand.mouse_press(320, 35);
-  CHECK(h.run(4) == std::vector<double>{2, 3, 4, 5});
+  CHECK(h.run(4) == std::vector<double>{3.5, 4, 4.5, 5});
   hand.mouse_move(0, 35);
   CHECK(h.run(4) == std::vector<double>{4, 3, 2, 1});
   hand.mouse_release(0, 35);
@@ -969,15 +970,15 @@ TEST_CASE(
   halp::tick_musical t{};
   t.frames = 6;
   t.end_position_in_quarters = 1.5;
-  fx.inputs.pad2.values[1].emplace();
+  fx.inputs.pad.values[1] = 2.f;
   fx(t);
   CHECK(std::vector<double>(dst, dst + 6) == std::vector<double>{1, 2, 1, 2, 11, 12});
   ao::BeatJuggler::ui ui;
   ao::BeatJuggler::ui::bus bus;
   bus.send_message = [&](int n) { fx.process_message(n); };
   bus.init(ui);
-  ui.pads.mouse_press(230, 50);
-  fx.inputs.pad2.values.clear();
+  ui.pads.mouse_press(260, 13);
+  fx.inputs.pad.values.clear();
   t.start_position_in_quarters = 1.5;
   t.end_position_in_quarters = 3.;
   fx(t);
@@ -1008,7 +1009,7 @@ TEST_CASE(
   h.run(4);
   p.active.value = true;
   p.freeze.value = true;
-  p.pad3.values[0].emplace();
+  p.pad.values[0] = 3.f;
   h.run(8);
   CHECK(h.run(4) == std::vector<double>{1, 2, 3, 4});
 }
@@ -1058,11 +1059,12 @@ TEST_CASE("Scratch can grab again immediately after release", "[rhythm][review]"
   h.fx.inputs.position.value = 1.f;
   h.run(4);
   h.fx.process_message(true);
-  CHECK(h.run(3) == std::vector<double>{2, 3, 4});
+  CHECK(h.run(3) == std::vector<double>{3, 3.5, 4});
   h.fx.process_message(false);
   CHECK(h.run(1).front() == 8.);
+  h.fx.inputs.position.value = 0.f;
   h.fx.process_message(true);
-  CHECK(h.run(3) == std::vector<double>{6, 7, 8});
+  CHECK(h.run(3) == std::vector<double>{7, 6, 5});
 }
 
 TEST_CASE(
@@ -1109,16 +1111,16 @@ TEST_CASE(
   p.fixed.value = true;
   p.bankSize.value = 2;
   h.run(12);
-  p.pad2.values[0].emplace();
+  p.pad.values[0] = 2.f;
   REQUIRE(h.run(2) == std::vector<double>{1, 2});
-  p.pad2.values.clear();
+  p.pad.values.clear();
   p.clear.value = true;
   REQUIRE(h.run(3) == std::vector<double>{15, 16, 17});
   CHECK(h.fx.outputs.available.value == 0);
   CHECK_FALSE(h.fx.outputs.frozen.value);
   p.clear.value = false;
   h.run(8);
-  p.pad2.values[0].emplace();
+  p.pad.values[0] = 2.f;
   CHECK(h.run(2) == std::vector<double>{18, 19});
 }
 
@@ -1285,4 +1287,257 @@ TEST_CASE("Rhythm window handles follow the inset waveform after resize", "[rhyt
     CHECK(value == 1.);
     edit.mouse_release(edit.width(), edit.top);
   }
+}
+
+TEST_CASE("Rhythm editors use distinct theme shades", "[rhythm][ui]")
+{
+  enum class Color { EditableValueMid, EditableValueDark };
+  CHECK(avnd::get_color(halp::colors::editable_value_mid) == avnd::color_type::editable_value_mid);
+  CHECK(avnd::get_color(halp::colors::editable_value_dark) == avnd::color_type::editable_value_dark);
+  CHECK(avnd::get_color(Color::EditableValueMid) == avnd::color_type::editable_value_mid);
+  CHECK(avnd::get_color(Color::EditableValueDark) == avnd::color_type::editable_value_dark);
+}
+
+TEST_CASE("Tape peaks include every frame across wrap, partial copies and replacement", "[rhythm][preview]")
+{
+  ao::rhythm::LiveTape tape;
+  tape.prepare({.rate = 48000.});
+  tape.ring = 24013;
+  for(int i = 0; i < tape.ring; ++i)
+    tape.record(i, i % 613 == 0 ? 1. : i % 197 == 1 ? -.75 : .125);
+  ao::rhythm::Slice slice{20003, 24000};
+  auto compare = [&] {
+    ao::rhythm::Preview p;
+    tape.envelope(slice, p);
+    REQUIRE(p.recorded);
+    for(int j = 0; j < p.bins; ++j)
+    {
+      double lo = 1., hi = -1.;
+      for(int k = j * slice.size / p.bins; k < (j + 1) * slice.size / p.bins; ++k)
+      {
+        double sample = tape.history[tape.address(slice, k)];
+        lo = std::min(lo, sample);
+        hi = std::max(hi, sample);
+      }
+      REQUIRE(p.minimum[j] == lo);
+      REQUIRE(p.waveform[j] == hi);
+    }
+  };
+  compare();
+  for(int i = 0; i < 1357; ++i)
+    tape.preserve(slice);
+  for(int i = 0; i < tape.ring; ++i)
+    tape.record(i, 0.);
+  compare();
+  for(int i = 0; i < tape.saved; ++i)
+    tape.cache(i, -.25);
+  compare();
+}
+
+TEST_CASE("MIDI velocity follows quantized pad launches, Clear wins", "[rhythm][midi]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& fx = h.fx;
+  auto& p = fx.inputs;
+  p.grid.value = 2. / 1024;
+  p.fixed.value = true;
+  p.bankSize.value = 2;
+  p.velocity.value = 1.;
+  p.firstNote.value = 60;
+  p.scope.value = ao::rhythm::Scope::All;
+  p.quantize.value = halp::grid_value::note(.25);
+  h.run(12);
+  double src[8]{}, dst[8]{};
+  p.audio.channel = src;
+  fx.outputs.audio.channel = dst;
+  halp::tick_musical t{};
+  t.frames = 8;
+  t.end_position_in_quarters = 2.;
+  p.midi.push_back({{0x90, 61, 64}, 2});
+  fx(t);
+  CHECK(dst[2] == 3.);
+  CHECK(dst[4] == Catch::Approx(64. / 127));
+  CHECK(dst[5] == Catch::Approx(128. / 127));
+  p.clear.value = true;
+  fx(t);
+  CHECK(fx.queued == 0);
+  CHECK(fx.outputs.available.value == 0);
+  CHECK(fx.outputs.index.value == 0);
+  p.clear.value = false;
+  p.midiEnabled.value = false;
+  fx(t);
+  CHECK(fx.number == 1);
+}
+
+TEST_CASE("Beat Juggler can hold 64 eighth notes at 120 BPM", "[rhythm][bank64]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  p.grid.value = .25;
+  p.fixed.value = true;
+  p.bankSize.value = 64;
+  for(int n = 0; n < 32; ++n)
+    h.run(512);
+  h.fx.process_message(64);
+  CHECK(h.run(3) == std::vector<double>{1., 2., 3.});
+  CHECK(h.fx.outputs.available.value == 64);
+  CHECK(h.fx.outputs.index.value == 64);
+  p.midi.push_back({{0x9f, 98, 127}, 1});
+  CHECK(h.run(3) == std::vector<double>{4., 257., 258.});
+  p.midi.midi_messages.clear();
+  p.midi.push_back({{0x90, 99, 127}, 2});
+  CHECK(h.run(4) == std::vector<double>{259., 260., 1., 2.});
+}
+
+TEST_CASE("Beat Juggler 8x8 pad hit targets and resizable rolling bank", "[rhythm][bank64]")
+{
+  ao::rhythm::Pads pads;
+  pads.set_width(587.);
+  int hit{};
+  pads.hit = [&](int n) { hit = n; };
+  pads.mouse_press(550., 195.);
+  CHECK(hit == 0);
+  pads.bankSize = 64;
+  for(int n = 0; n < 64; ++n)
+  {
+    pads.mouse_press((n % 8 + .5) * pads.width() / 8., (n / 8 + .5) * pads.height() / 8.);
+    CHECK(hit == n + 1);
+  }
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  p.grid.value = .5;
+  p.bankSize.value = 64;
+  for(int n = 0; n < 81; ++n)
+    h.run(512);
+  p.pad.values[3] = 64.f;
+  auto audio = h.run(8);
+  CHECK(h.fx.outputs.available.value == 64);
+  CHECK(audio[3] == (81 - 64) * 512 + 4);
+  p.pad.values.clear();
+  p.bankSize.value = 8;
+  h.run(4);
+  CHECK(h.fx.outputs.available.value == 8);
+  CHECK(h.fx.outputs.index.value == 1);
+  p.bankSize.value = 64;
+  p.slice.value = 64;
+  CHECK(h.run(1).front() == (81 - 64) * 512 + 13);
+}
+
+TEST_CASE("Scratch: release preserves the reached position, not the target", "[rhythm][scratch]")
+{
+  Host<ao::Scratch> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 9.f / 1024;
+  p.glide.value = 4.f / 1024;
+  ao::Scratch::ui ui;
+  ao::Scratch::ui::bus bus;
+  bus.send_message = [&](bool b) { h.fx.process_message(b); };
+  bus.init(ui);
+  auto& hand = ui.display;
+  hand.transaction.start = [] {};
+  hand.transaction.update = [&](float v) { p.position.value = v; };
+  hand.transaction.commit = [] {};
+  CHECK(p.position.value == .5f);
+  CHECK(hand.value == .5f);
+  CHECK(h.run(9).front() == 1.);
+  hand.mouse_press(320, 30);
+  CHECK(h.run(2) == std::vector<double>{6., 7.});
+  hand.mouse_release(320, 30);
+  CHECK(h.run(1).front() == 12.);
+  CHECK(h.fx.outputs.position.value == .75f);
+  // A new 5-frame slice has values 8..12. Resume from .75, i.e. 11,
+  // and start moving left immediately, without restarting at sample 8.
+  p.time.value = 5.f / 1024;
+  hand.mouse_press(0, 30);
+  CHECK(h.run(1).front() == 10.25);
+  CHECK(h.run(3) == std::vector<double>{9.5, 8.75, 8.});
+  hand.mouse_release(0, 30);
+  CHECK(h.run(1).front() == 17.);
+}
+
+TEST_CASE("Scratch: one-frame cable events survive Fade and carry across callbacks", "[rhythm][scratch]")
+{
+  Host<ao::Scratch> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 9.f / 1024;
+  p.fade.value = .0025;
+  p.glide.value = 0.;
+  CHECK(h.run(9).front() == 1.);
+  p.position.value = p.position.values[0] = .625f;
+  CHECK(h.run(1).front() == 6.);
+  p.glide.value = 4.f / 1024;
+  p.position.value = p.position.values[0] = .125f;
+  CHECK(h.run(1).front() == 5.);
+  CHECK(h.run(3) == std::vector<double>{4., 3., 2.});
+  CHECK(h.fx.outputs.position.value == .125f);
+  CHECK(h.run(4).back() == 18.);
+}
+
+TEST_CASE("Shuffler spread preserves variable step boundaries through repeats", "[rhythm][spread]")
+{
+  Host<ao::Shuffler> h{2};
+  auto& p = h.fx.inputs;
+  p.minimum.value = 4.f / 1024;
+  p.maximum.value = 16.f / 1024;
+  p.minimum.sync = p.maximum.sync = true;
+  p.spread.value = p.shuffle.value = 1.f;
+  p.repeat.value = .5f;
+  int different{};
+  for(int n = 0; n < 128; ++n)
+  {
+    h.run(13);
+    const auto& right = h.instance.effect[1];
+    REQUIRE(h.fx.position == right.position);
+    REQUIRE(h.fx.length == right.length);
+    different += (h.fx.replay != right.replay);
+  }
+  CHECK(different > 0);
+}
+
+TEMPLATE_TEST_CASE("Stereo spread is reproducible and leaves the first voice alone",
+                   "[rhythm][spread]", ao::Scatter, ao::Shuffler)
+{
+  auto render = [](int channel, int size, float spread, int seed) {
+    Host<TestType> h{channel + 1};
+    auto& p = h.fx.inputs;
+    p.spread.value = spread;
+    p.seed.value = seed;
+    if constexpr(std::is_same_v<TestType, ao::Scatter>)
+    {
+      p.grid.value = 8.f / 1024;
+      p.randomCount.value = p.randomPitch.value = true;
+      p.ratchets.value = 5;
+      p.jitter.value = .5f;
+    }
+    else
+    {
+      p.minimum.value = p.maximum.value = 8.f / 1024;
+    }
+    std::vector<double> out;
+    out.reserve(512);
+    for(int i = 0; i < 512; i += size)
+    {
+      auto b = h.run(size, channel);
+      out.insert(out.end(), b.begin(), b.end());
+    }
+    return out;
+  };
+  CHECK(render(0, 64, 0.f, 42) == render(0, 64, 1.f, 42));
+  CHECK(render(1, 1, .6f, 42) == render(1, 512, .6f, 42));
+  CHECK(render(1, 64, 0.f, 42) != render(1, 64, 1.f, 42));
+  CHECK(render(1, 64, 1.f, 42) != render(1, 64, 1.f, 43));
+}
+
+TEST_CASE("Shuffler repeats wrap the original cache across changing step sizes", "[rhythm][spread]")
+{
+  Host<ao::Shuffler> h;
+  auto& p = h.fx.inputs;
+  p.minimum.value = p.maximum.value = p.range.value = 4.f / 1024;
+  p.shuffle.value = p.repeat.value = 1.f;
+  p.reverse.value = 0.f;
+  REQUIRE(h.run(8) == std::vector<double>{1, 2, 3, 4, 1, 2, 3, 4});
+  p.minimum.value = p.maximum.value = 10.f / 1024;
+  CHECK(h.run(10) == std::vector<double>{1, 2, 3, 4, 1, 2, 3, 4, 1, 2});
+  p.minimum.value = p.maximum.value = 2.f / 1024;
+  CHECK(h.run(4) == std::vector<double>{1, 2, 1, 2});
 }

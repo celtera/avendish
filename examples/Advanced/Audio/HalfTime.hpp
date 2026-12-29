@@ -40,25 +40,31 @@ struct HalfTime
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::mix> mix;
-    } main;
     halp::custom_control<rhythm::RatioEdit, &ins::ratio> divisions;
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::time> time;
-      halp::control<&ins::ratio> ratio;
-      halp::control<&ins::offset> offset;
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row;
+      rhythm::PlaySection<ins> play;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Playback")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::time> time;
+          halp::control<&ins::ratio, rhythm::primary> ratio;
+          halp::control<&ins::offset, rhythm::compact> offset;
+        } grid;
+      } playback;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
   rhythm::LiveTape tape;
   void prepare(halp::setup setup) { tape.prepare(setup, 1); }

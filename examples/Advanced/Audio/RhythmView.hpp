@@ -6,6 +6,7 @@
 #include <halp/custom_widgets.hpp>
 #include <halp/layout.hpp>
 #include <halp/safe_math.hpp>
+#include <halp/waveform_view.hpp>
 
 #include <algorithm>
 #include <array>
@@ -21,12 +22,19 @@ namespace ao::rhythm
 // work limit regardless of loop duration or channel count.
 struct Preview
 {
-  std::array<float, 128> waveform{}, minimum{};
+  static constexpr int bins = 512;
+  std::array<float, bins> waveform{}, minimum{};
+  bool recorded{};
+  halp::live_waveform_view view() const noexcept
+  {
+    return recorded ? halp::live_waveform_view{minimum, waveform} : halp::live_waveform_view{};
+  }
   float phase{};
   float cursor{};
   int index{};
   bool active{}, bypassed{}, held{}, pending{};
   int available{};
+  int durationChoices{};
   enum State
   {
     None,
@@ -75,9 +83,43 @@ struct Preview
   }
 };
 
+inline constexpr halp::look compact{
+    .size = halp::control_size::compact, .widget = halp::control_widget::knob};
+inline constexpr halp::look primary{
+    .size = halp::control_size::large, .widget = halp::control_widget::knob};
+inline constexpr halp::look menu{.widget = halp::control_widget::combo};
+
+template <typename Inputs>
+struct PlaySection
+{
+  halp_meta(name, "Play")
+  halp_meta(layout, halp::layouts::section)
+  halp_meta(background, halp::colors::background_mid)
+  struct
+  {
+    halp_meta(layout, halp::layouts::hbox)
+    halp::item<&Inputs::active> active;
+    halp::item<&Inputs::trigger> trigger;
+  } launch;
+  halp::item<&Inputs::quantize> grid;
+  halp::item<&Inputs::scope, menu> scope;
+};
+
+template <typename Inputs>
+struct OutputSection
+{
+  halp_meta(name, "Output")
+  halp_meta(layout, halp::layouts::section)
+  halp_meta(background, halp::colors::background_mid)
+  halp::item<&Inputs::mix, primary> mix;
+  halp::item<&Inputs::fade> fade;
+};
+
 struct PreviewItem
 {
-  static constexpr double width() { return 320.; }
+  double panel_width{320.};
+  double width() const noexcept { return panel_width; }
+  void set_width(double w) noexcept { panel_width = std::max(w, 320.); }
   Preview preview;
   std::function<void()> update;
   void show(Preview p)
@@ -90,7 +132,18 @@ struct PreviewItem
   {
     ctx.set_fill_color(ctx.to_rgba(color));
     ctx.begin_path();
-    ctx.draw_rect(x, y, w, h);
+    if constexpr(requires { ctx.draw_pixel_rect(x, y, w, h); })
+      ctx.draw_pixel_rect(x, y, w, h);
+    else
+      ctx.draw_rect(x, y, w, h);
+    ctx.fill();
+  }
+  static void centered(auto& ctx, double x, double y, double w, double h,
+                       const char* label, halp::colors color)
+  {
+    ctx.begin_path();
+    ctx.draw_text(x, y, w, h, label);
+    ctx.set_fill_color(color);
     ctx.fill();
   }
   static void text(auto& ctx, double x, double y, const char* label)
@@ -106,12 +159,15 @@ struct Display : PreviewItem
 {
   static constexpr double pad = 2., left = 7., top = 24., bottom = top + 120.;
   static constexpr double height() { return bottom + pad; }
-  double panel_width{PreviewItem::width()};
-  double width() const noexcept { return panel_width; }
-  void set_width(double w) noexcept { panel_width = std::max(w, PreviewItem::width()); }
   double span() const noexcept { return width() - 2. * left; }
-  double x_of(double pos) const noexcept { return left + span() * std::clamp(pos, 0., 1.); }
-  double position(double x) const noexcept { return std::clamp((x - left) / span(), 0., 1.); }
+  double x_of(double pos) const noexcept
+  {
+    return left + span() * std::clamp(pos, 0., 1.);
+  }
+  double position(double x) const noexcept
+  {
+    return std::clamp((x - left) / span(), 0., 1.);
+  }
 
   static void marker(auto& ctx, double x, halp::colors color, bool handle)
   {
@@ -138,6 +194,8 @@ struct Display : PreviewItem
     ctx.draw_rounded_rect(pad, pad, width() - 2. * pad, height() - 2. * pad, 3.);
     ctx.set_fill_color(background_darker);
     ctx.fill();
+    if(!preview.recorded && !preview.active)
+      rect(ctx, background_mid, left, (top + bottom) / 2., span(), 1.);
     if(const char* label = preview.status())
     {
       ctx.set_font_size(9.);
@@ -147,32 +205,12 @@ struct Display : PreviewItem
       ctx.fill();
     }
 
-    // The preview contains just the playing slice, even in a multi-pad bank.
-    // Draw its two envelopes as a single silhouette, not separate meter bars.
-    constexpr double mid_y = (top + bottom) / 2., scale = (bottom - top) / 2.;
-    const int n = int(preview.waveform.size());
-    const double dx = span() / (n - 1);
-    ctx.begin_path();
-    ctx.move_to(left, mid_y);
-    for(int i = 0; i < n; ++i)
-      ctx.line_to(left + i * dx, mid_y - scale * preview.waveform[i]);
-    for(int i = n - 1; i >= 0; --i)
-      ctx.line_to(left + i * dx, mid_y - scale * preview.minimum[i]);
-    ctx.set_fill_color(waveform);
-    ctx.fill();
-    marker_line(ctx, mid_y);
+    if constexpr(requires { ctx.draw_waveform(preview.view(), left, top, span(), bottom - top); })
+      ctx.draw_waveform(preview.view(), left, top, span(), bottom - top);
     if(preview.active && preview.state != Preview::Waiting)
       marker(ctx, x_of(preview.cursor), runtime_value_light, false);
   }
 
-  void marker_line(auto& ctx, double y) const
-  {
-    ctx.begin_path();
-    ctx.draw_line(left, y, left + span(), y);
-    ctx.set_stroke_width(1.);
-    ctx.set_stroke_color(halp::colors::waveform);
-    ctx.stroke();
-  }
 };
 
 struct Readout : PreviewItem
@@ -202,39 +240,50 @@ struct MotorMeter : PreviewItem
 
 struct Pads : PreviewItem
 {
-  static constexpr double height() { return 128.; }
+  static constexpr int side = 8, count = side * side;
+  static constexpr double height() { return 26. * side; }
+  int bankSize{16};
   std::function<void(int)> hit;
+  int firstNote{36};
   bool mouse_press(double x, double y)
   {
-    if(hit)
-      hit(1 + std::clamp(int(4 * x / width()), 0, 3)
-          + 4 * std::clamp(int(4 * y / height()), 0, 3));
+    const int pad = 1 + std::clamp(int(side * x / width()), 0, side - 1)
+                    + side * std::clamp(int(side * y / height()), 0, side - 1);
+    if(hit && pad <= bankSize)
+      hit(pad);
     return true;
   }
   bool mouse_release(double, double) { return true; }
   void paint(auto ctx)
   {
     using enum halp::colors;
-    for(int i = 0; i < 16; ++i)
+    for(int i = 0; i < count; ++i)
     {
-      const double x = i % 4 * width() / 4, y = i / 4 * height() / 4;
+      const double x = i % side * width() / side, y = i / side * height() / side;
       const bool selected = preview.active && preview.index == i + 1;
       rect(
           ctx,
-          selected                ? runtime_value_mid
+          i >= bankSize           ? background_dark
+          : selected              ? runtime_value_mid
           : i < preview.available ? editable_value_dark
                                   : background_darker,
-          x, y, width() / 4 - 2, height() / 4 - 2);
-      char buf[12];
-      std::snprintf(
-          buf, sizeof(buf), "%02d%s", i + 1, i >= preview.available ? " -" : "");
-      text(ctx, x + 29, y + 20, buf);
+          x, y, width() / side - 2, height() / side - 2);
+      char buf[24];
+      if(firstNote >= 0 && firstNote + i <= 127 && i < bankSize)
+        std::snprintf(buf, sizeof buf, "%02d  ·  %d", i + 1, firstNote + i);
+      else
+        std::snprintf(buf, sizeof buf, "%02d", i + 1);
+      ctx.begin_path();
+      ctx.draw_text(x, y, width() / side - 2., height() / side - 2., buf);
+      ctx.set_fill_color(selected ? background_darker : i < preview.available ? lighter : mid);
+      ctx.fill();
     }
   }
 };
 
 struct RatioEdit : PreviewItem
 {
+  halp_flag(show_port_label);
   static constexpr double height() { return 26.; }
   static constexpr std::array<float, 7> ratios{.125f,   .25f, 1.f / 3, .5f,
                                                2.f / 3, .75f, 1.f};
@@ -259,17 +308,19 @@ struct RatioEdit : PreviewItem
     {
       const double x = i * width() / 7;
       rect(
-          ctx, std::abs(value - ratios[i]) < 1e-5 ? editable_value_mid : background_dark,
+          ctx, std::abs(value - ratios[i]) < 1e-5 ? editable_value_light : background_dark,
           x, 0, width() / 7 - 2, height());
-      text(ctx, x + 10, 17, labels[i]);
+      centered(ctx, x, 0., width() / 7 - 2., height(), labels[i],
+               std::abs(value - ratios[i]) < 1e-5 ? light : lighter);
     }
   }
 };
 
 struct ScrubEdit : Display
 {
+  halp_flag(show_port_label);
   std::function<void(bool)> grab;
-  float value{};
+  float value{.5f};
   halp::transaction<float> transaction;
   bool mouse_press(double x, double y)
   {
@@ -317,6 +368,11 @@ struct WindowEdit : Display
     ctx.fill();
     marker(ctx, a, halp::colors::lighter, true);
     marker(ctx, b, halp::colors::lighter, true);
+    if(b - a >= 24.)
+    {
+      centered(ctx, a, top, 18., 18., values[0] <= values[1] ? "A" : "B", halp::colors::lighter);
+      centered(ctx, b - 18., top, 18., 18., values[0] <= values[1] ? "B" : "A", halp::colors::lighter);
+    }
   }
   bool mouse_press(double x, double y)
   {
@@ -336,6 +392,65 @@ struct WindowEdit : Display
   }
 };
 
+struct Ties : PreviewItem
+{
+  halp_flag(show_port_label);
+  static constexpr double height() { return 19.; }
+  std::array<bool, 64> value{};
+  halp::transaction<std::array<bool, 64>> transaction;
+  int steps{16}, previous{-1};
+  bool draw{};
+  int index(double x) const
+  {
+    return std::clamp(int(steps * x / width()), 0, steps - 1);
+  }
+  void paint(auto ctx)
+  {
+    using enum halp::colors;
+    const double dx = width() / steps;
+    for(int i = 0; i < steps; ++i)
+    {
+      rect(
+          ctx, value[i] ? editable_value_light : background_dark, i * dx, 0., dx - 1.,
+          height());
+      if(dx >= 18.)
+      {
+        char label[8];
+        std::snprintf(label, sizeof label, "%d", i + 1);
+        centered(ctx, i * dx, 0., dx - 1., height(), label,
+                 value[i] ? light : lighter);
+      }
+    }
+  }
+  bool mouse_press(double x, double y)
+  {
+    previous = index(x);
+    draw = !value[previous];
+    transaction.start();
+    return mouse_move(x, y);
+  }
+  bool mouse_move(double x, double)
+  {
+    if(previous < 0)
+      return false;
+    const int next = index(x);
+    std::fill(
+        value.begin() + std::min(previous, next),
+        value.begin() + std::max(previous, next) + 1, draw);
+    transaction.update(value);
+    previous = next;
+    return true;
+  }
+  bool mouse_release(double, double)
+  {
+    if(previous < 0)
+      return false;
+    previous = -1;
+    transaction.commit();
+    return true;
+  }
+};
+
 enum class Steps
 {
   Gain,
@@ -346,6 +461,7 @@ enum class Steps
 template <int N, Steps Kind = Steps::Gain>
 struct StepEdit : PreviewItem
 {
+  halp_flag(show_port_label);
   static constexpr double height() { return Kind == Steps::Order ? 198. : 94.; }
   static constexpr double area = height() - 22.;
   std::array<float, N> value{};
@@ -397,33 +513,43 @@ struct StepEdit : PreviewItem
         {
           char buf[12];
           std::snprintf(buf, sizeof(buf), "%d", 1 + int(std::round(15. * v)));
-          text(ctx, i * dx + 2, (std::round(15. * v) + 1) * dy - 1, buf);
+          centered(ctx, i * dx, std::round(15. * v) * dy, dx - 1, dy, buf,
+                   !enabled ? mid : preview.index == i + 1 ? background_darker : light);
         }
       }
       else
       {
-        const double h = v * (area - 1.) + 1.;
-        rect(ctx, i % 4 ? background_dark : background_mid, i * dx, 0, dx - 1, area);
-        rect(ctx, color, i * dx, area - h, (dx - 1) * length, h);
+        const double x = std::round(i * dx);
+        const double w = std::round((i + 1) * dx) - x - 1.;
+        rect(ctx, i % 4 ? background_dark : background_mid, x, 0, w, area);
+        const double zero = Kind == Steps::Pitch ? area / 2. : area;
+        const double y = std::round((1. - v) * area);
+        rect(ctx, color, x, std::min(zero, y), w * length, std::abs(zero - y));
         if constexpr(Kind != Steps::Gain)
         {
-          char buf[16];
-          if constexpr(Kind == Steps::Pitch)
-            std::snprintf(buf, sizeof(buf), "%d", int(std::round(48 * (v - .5))));
-          else
-            std::snprintf(buf, sizeof(buf), "x%d", 1 << i);
-          text(ctx, i * dx + 1, 14, buf);
+          if(dx >= 22.)
+          {
+            char buf[16];
+            if constexpr(Kind == Steps::Pitch)
+              std::snprintf(buf, sizeof(buf), "%d", int(std::round(48 * (v - .5))));
+            else
+              std::snprintf(buf, sizeof(buf), "x%d", 1 << i);
+            centered(ctx, x, 0., w, 18., buf,
+                     !enabled ? mid : preview.index == i + 1 && y < 12. ? background_darker : light);
+          }
         }
       }
     }
     if constexpr(Kind == Steps::Pitch)
-      rect(ctx, light, 0, area / 2, width(), 1);
+      rect(ctx, enabled ? light : mid, 0, area / 2, width(), 1);
     constexpr std::array actions{"Clear", "Random", "Copy", "Paste"};
     for(int i = 0; i < 4; i++)
     {
       rect(
-          ctx, enabled ? background_mid : background_dark, i * 80., area + 2., 79., 20.);
-      text(ctx, i * 80. + 16., area + 16., actions[i]);
+          ctx, enabled ? background_mid : background_dark, i * width() / 4, area + 2.,
+          width() / 4 - 1., 20.);
+      centered(ctx, i * width() / 4, area + 2., width() / 4 - 1., 20., actions[i],
+               enabled ? light : mid);
     }
   }
   float roll() { return snap(float(rng() - rng.min()) / (rng.max() - rng.min())); }
@@ -479,7 +605,7 @@ struct StepEdit : PreviewItem
       return false;
     if(event.y >= area)
     {
-      toolbar(std::clamp(int(event.x / 80), 0, 3));
+      toolbar(std::clamp(int(4 * event.x / width()), 0, 3));
       return true;
     }
     if(event.modifiers & event.shift)

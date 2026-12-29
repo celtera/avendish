@@ -54,6 +54,7 @@ struct Reverser
   struct ui
   {
     halp_meta(name, "Main")
+    halp_meta(background, halp::colors::background_dark)
     halp_meta(layout, halp::layouts::vbox)
     using bus = rhythm::PreviewBus<ui>;
     halp::custom_multi_control<rhythm::WindowEdit, &ins::a, &ins::b> display;
@@ -61,37 +62,56 @@ struct Reverser
     struct
     {
       halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::active> active;
-      halp::control<&ins::trigger> trigger;
-      halp::control<&ins::freeze> freeze;
-      halp::control<&ins::mix> mix;
-    } row0;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::mode> mode;
-      halp::control<&ins::time> time;
-      halp::control<&ins::speed> speed;
-    } row1;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::a> a;
-      halp::control<&ins::b> b;
+      rhythm::PlaySection<ins> play;
       struct
       {
-        halp_meta(layout, halp::layouts::hbox)
-        static constexpr auto condition() { return halp::enabled_when<&ins::mode, 4>{}; }
-        halp::control<&ins::feedback, halp::label_as("Feedback")> feedback;
-      } feedbackGroup;
-    } row2;
-    struct
-    {
-      halp_meta(layout, halp::layouts::hbox)
-      halp::control<&ins::quantize> quantize;
-      halp::control<&ins::scope> scope;
-      halp::control<&ins::fade> fade;
-    } row3;
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Source")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 1)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::freeze> freeze;
+          halp::control<&ins::time> time;
+          halp::control<&ins::mode, rhythm::menu> mode;
+        } grid;
+      } source;
+      struct
+      {
+        halp_meta(layout, halp::layouts::section)
+        halp_meta(background, halp::colors::background_mid)
+        halp_meta(name, "Region")
+        struct
+        {
+          halp_meta(layout, halp::layouts::grid)
+          halp_meta(columns, 2)
+          halp_meta(alignment, halp::alignments::left)
+          halp_meta(spacing, 6)
+          halp::control<&ins::a, rhythm::compact> a;
+          halp::control<&ins::b, rhythm::compact> b;
+          halp::control<&ins::speed, rhythm::compact> speed;
+          struct
+          {
+            halp_meta(layout, halp::layouts::hbox)
+            static constexpr auto condition()
+            {
+              return halp::enabled_when<&ins::mode, 4>{};
+            }
+            halp::control<
+                &ins::feedback,
+                halp::look{
+                    .label = "Feedback",
+                    .size = halp::control_size::compact,
+                    .widget = halp::control_widget::knob}>
+                feedback;
+          } feedbackGroup;
+        } grid;
+      } region;
+      rhythm::OutputSection<ins> output;
+    } controls;
   };
 
   static constexpr bool independent_loop = true;
@@ -216,7 +236,7 @@ struct Reverser
       {
         const auto wet = tape.read(slice, position, direction * speed);
         if(p.mode.value == p.mode.Delay && !tape.playback.frozen)
-          tape.history[tape.write] += wet * p.feedback.value;
+          tape.record(tape.write, tape.history[tape.write] + wet * p.feedback.value);
         emit(wet);
       }
       if(first != last || position < first)
