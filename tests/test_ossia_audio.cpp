@@ -4,6 +4,9 @@
 #include "../examples/Advanced/Audio/Modulator.hpp"
 #include "../examples/Advanced/Audio/Retrigger.hpp"
 
+#include "../examples/Advanced/Utilities/VoiceDistribute.hpp"
+#include "../examples/Advanced/Utilities/VoiceSpread.hpp"
+
 #include <ossia/dataflow/execution_state.hpp>
 #include <ossia/dataflow/graph/graph_utils.hpp>
 #include <ossia/dataflow/graph_edge.hpp>
@@ -1000,4 +1003,230 @@ TEST_CASE("Invalid choices never insert default events into a split tick", "[oss
     CHECK(int(ports.shape.value) == i + 1);
     CHECK(int(ports.mode.value) == i + 1);
   }
+}
+
+
+TEST_CASE("Trigger masks skip silent and missing voices in a split audio tick", "[ossia][voices]")
+{
+  harness h;
+  auto node = h.make<ao::Retrigger>();
+  h.connect(node, 0);
+  auto triggers = h.control(node, 7);
+  using list = std::vector<ossia::value>;
+  triggers->out->write_value(ossia::vec2f{1, 0}, 15);
+  triggers->out->write_value(list{list{}, ossia::impulse{}}, 21);
+  triggers->out->write_value(list{false, 0}, 23);
+  triggers->out->write_value(list{}, 26);
+  h.tick(*node, {3});
+  auto position = [&](int i) { return node->impl.full_state(i).effect.position; };
+  CHECK(position(0) == 13);
+  CHECK(position(1) == 7);
+  CHECK(position(2) == 17);
+  triggers->out->clear();
+  triggers->out->write_value(ossia::impulse{}, 25);
+  h.tick(*node, {3});
+  for(int i = 0; i < 3; ++i)
+    CHECK(position(i) == 3);
+}
+
+TEST_CASE("Voice Distribute routes every event through a cable to independent capture heads", "[ossia][voices]")
+{
+  harness h;
+  auto route = h.make<ao::VoiceDistribute>();
+  auto fx = h.make<ao::Retrigger>();
+  h.connect(fx, 0);
+  auto cable = std::make_shared<ossia::graph_edge>(
+      ossia::immediate_glutton_connection{}, route->root_outputs()[0],
+      fx->root_inputs()[7], route, fx);
+  cable->init();
+  h.edges.push_back(cable);
+  route->request(h.token);
+  auto& input = route->root_inputs()[0]->cast<ossia::value_port>();
+  for(int frame : {10, 15, 15, 23, 28})
+    input.write_value(ossia::impulse{}, frame);
+  h.tick(*route, {-1});
+  const auto& masks = route->root_outputs()[1]->cast<ossia::value_port>().get_data();
+  REQUIRE(masks.size() == 3);
+  CHECK(masks[0].timestamp == 15);
+  CHECK(masks[1].timestamp == 15);
+  CHECK(masks[2].timestamp == 23);
+  CHECK(masks[0].value == ossia::value{ao::voice::List{1, 0}});
+  CHECK(masks[1].value == ossia::value{ao::voice::List{0, 1}});
+  CHECK(masks[2].value == masks[0].value);
+  h.tick(*fx, {2});
+  CHECK(fx->impl.full_state(0).effect.position == 5);
+  CHECK(fx->impl.full_state(1).effect.position == 13);
+}
+
+TEST_CASE("Voice Spread keeps repeated values and offsets and drives a mono processor", "[ossia][voices]")
+{
+  harness h;
+  auto spread = h.make<ao::VoiceSpread>();
+  auto gain = h.make<MonoGain>();
+  h.connect(gain, 0);
+  auto cable = std::make_shared<ossia::graph_edge>(
+      ossia::immediate_glutton_connection{}, spread->root_outputs()[0],
+      gain->root_inputs()[1], spread, gain);
+  cable->init();
+  h.edges.push_back(cable);
+  spread->request(h.token);
+  auto& input = spread->root_inputs()[0]->cast<ossia::value_port>();
+  input.write_value(.25f, 15);
+  input.write_value(.25f, 15);
+  input.write_value(.5f, 23);
+  input.write_value(.75f, 28);
+  h.tick(*spread, {-1});
+  auto& values = spread->root_outputs()[0]->cast<ossia::value_port>();
+  auto& data = values.get_data();
+  REQUIRE(data.size() == 3);
+  CHECK(data[0].timestamp == 15);
+  CHECK(data[1].timestamp == 15);
+  CHECK(data[2].timestamp == 23);
+  CHECK(data[0].value == ossia::value{ao::voice::List{.25f, 1.f}});
+  CHECK(data[1].value == data[0].value);
+  CHECK(data[2].value == ossia::value{ao::voice::List{.5f, 1.f}});
+  h.tick(*gain, {2});
+  const auto& out = gain->root_outputs()[0]->cast<ossia::audio_port>();
+  CHECK(out.channel(0)[11] == .5);
+  CHECK(out.channel(1)[11] == 2.);
+  values.clear();
+  h.tick(*spread, {-1});
+  CHECK(data.empty());
+}
+
+TEST_CASE("Sparse control events distinguish a zero from an absent slot", "[ossia][voices]")
+{
+  harness h;
+  auto gain = h.make<MonoGain>();
+  h.connect(gain, 0);
+  auto source = h.control(gain, 1);
+  using list = ao::voice::List;
+  source->out->write_value(list{.75f, .5f}, 11);
+  source->out->write_value(list{list{}, 0.f}, 15);
+  h.tick(*gain, {2});
+  const auto& out = gain->root_outputs()[0]->cast<ossia::audio_port>();
+  CHECK(out.channel(0)[11] == .75);
+  CHECK(out.channel(1)[11] == 0.);
+}
+
+namespace
+{
+struct VoiceEvents
+{
+  struct
+  {
+    halp::toggle<"Hold"> hold;
+    struct
+    {
+      static constexpr auto name() { return "Optional"; }
+      std::optional<float> value;
+    } level;
+    struct
+    {
+      static constexpr auto name() { return "Press"; }
+      struct hit { };
+      std::optional<hit> value;
+    } press;
+  } inputs;
+  float operator()(float in)
+  {
+    return inputs.level.value.value_or(-1.f) + 10.f * inputs.hold.value
+           + 100.f * inputs.press.value.has_value();
+  }
+};
+}
+
+TEST_CASE("A sparse press releases only its own voice; optional zero is an event", "[ossia][voices]")
+{
+  harness h;
+  auto node = h.make<VoiceEvents>();
+  h.connect(node, 0);
+  auto hold = h.control(node, 1);
+  auto level = h.control(node, 2);
+  auto press = h.control(node, 3);
+  using list = ao::voice::List;
+  hold->out->write_value(list{true, false, false}, 11);
+  h.tick(*node, {3});
+  hold->out->clear();
+  hold->out->write_value(list{list{}, ossia::impulse{}, list{}}, 11);
+  level->out->write_value(list{list{}, 0.f}, 11);
+  press->out->write_value(list{0, 1}, 11);
+  h.tick(*node, {3});
+  const auto& out = node->root_outputs()[0]->cast<ossia::audio_port>();
+  CHECK(out.channel(0)[11] == 9.);
+  CHECK(out.channel(1)[11] == 110.);
+  CHECK(out.channel(2)[11] == -1.);
+  hold->disable();
+  level->disable();
+  press->disable();
+  h.tick(*node, {3});
+  CHECK(out.channel(0)[11] == 9.);
+  CHECK(out.channel(1)[11] == -1.);
+  CHECK(out.channel(2)[11] == -1.);
+}
+
+TEST_CASE("Reset and Reroll take effect at the command frame, not at tick start", "[ossia][voices]")
+{
+  harness h;
+  auto route = h.make<ao::VoiceDistribute>();
+  auto& input = route->root_inputs()[0]->cast<ossia::value_port>();
+  for(int frame : {13, 16, 20, 23})
+    input.write_value(ossia::impulse{}, frame);
+  auto& reset = route->root_inputs()[8]->cast<ossia::value_port>();
+  reset.write_value(ossia::impulse{}, 16);
+  reset.write_value(ossia::impulse{}, 22);
+  h.tick(*route, {-1});
+  const auto& masks = route->root_outputs()[1]->cast<ossia::value_port>().get_data();
+  REQUIRE(masks.size() == 4);
+  for(int i = 0; i < 4; ++i)
+    CHECK(masks[i].value == ossia::value{ao::voice::List{int(i != 2), int(i == 2)}});
+
+  auto spread = h.make<ao::VoiceSpread>();
+  spread->root_inputs()[2]->cast<ossia::value_port>().write_value("Random", 11);
+  auto& bangs = spread->root_inputs()[15]->cast<ossia::value_port>();
+  bangs.write_value(ossia::impulse{}, 15);
+  bangs.write_value(ossia::impulse{}, 19);
+  auto& base = spread->root_inputs()[0]->cast<ossia::value_port>();
+  base.write_value(.5f, 13);
+  base.write_value(.5f, 19);
+  h.tick(*spread, {-1});
+  const auto& values = spread->root_outputs()[0]->cast<ossia::value_port>().get_data();
+  REQUIRE(values.size() == 3);
+  CHECK(values[0].timestamp == 13);
+  CHECK(values[1].timestamp == 15);
+  CHECK(values[2].timestamp == 19);
+  CHECK(values[0].value != values[1].value);
+  CHECK(values[1].value != values[2].value);
+}
+
+TEST_CASE("Held values are independent snapshots; resets clear them at their frame", "[ossia][voices]")
+{
+  harness h;
+  auto route = h.make<ao::VoiceDistribute>();
+  auto& input = route->root_inputs()[0]->cast<ossia::value_port>();
+  input.write_value(.36f, 13);
+  input.write_value(.5f, 13);
+  input.write_value(ossia::impulse{}, 15);
+  input.write_value(.1f, 17);
+  input.write_value(.8f, 19);
+  auto& reset = route->root_inputs()[8]->cast<ossia::value_port>();
+  reset.write_value(ossia::impulse{}, 19);
+  reset.write_value(ossia::impulse{}, 24);
+  h.tick(*route, {-1});
+  const auto& events = route->root_outputs()[0]->cast<ossia::value_port>().get_data();
+  REQUIRE(events.size() == 8);
+  using list = ao::voice::List;
+  auto check = [&](int index, int frame, list expected) {
+    CHECK(events[index].timestamp == frame);
+    CHECK(events[index].value == ossia::value{expected});
+  };
+  check(0, 11, {0.f, 0.f});
+  check(1, 13, {.36f, 0.f});
+  check(2, 13, {.36f, .5f});
+  check(3, 15, {ossia::impulse{}, list{}});
+  check(4, 17, {.36f, .1f});
+  check(5, 19, {0.f, 0.f});
+  check(6, 19, {.8f, 0.f});
+  check(7, 24, {0.f, 0.f});
+  CHECK(route->root_outputs()[1]->cast<ossia::value_port>().get_data().size() == 5);
 }

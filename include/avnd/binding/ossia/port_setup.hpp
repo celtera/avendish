@@ -533,7 +533,8 @@ struct setup_inlets
     // grid to two components or reduce a vector to its first scalar before
     // we can select the voice. Retain declared units and range mapping.
     using processor = typename Exec_T::processor_type;
-    if constexpr(voice_scalar<processor, Field> || avnd::time_control_port<Field>
+    if constexpr(voice_scalar<processor, Field> || voice_event<processor, Field>
+                 || avnd::time_control_port<Field>
                  || avnd::grid_parameter<Field> || avnd::enum_ish_parameter<Field>)
       if(port->type.template target<ossia::val_type>())
         port->type = ossia::complex_type{};

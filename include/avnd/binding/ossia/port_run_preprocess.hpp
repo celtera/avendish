@@ -81,6 +81,7 @@ struct release_momentary_buttons
 {
   Exec_T& self;
   Obj_T& impl;
+  std::size_t voice{};
 
   template <typename Field, std::size_t Idx>
   void operator()(Field& ctrl, auto& port, avnd::field_index<Idx> idx) const noexcept
@@ -90,7 +91,7 @@ struct release_momentary_buttons
       using type = typename Exec_T::processor_type;
       using controls = avnd::control_input_introspection<type>;
       constexpr int control_index = controls::field_index_to_index(idx);
-      if(self.control.momentary_presses.test(control_index))
+      if(self.momentary_presses(voice).test(control_index))
       {
         ctrl.value = false;
         if_possible(ctrl.update(impl));
@@ -116,19 +117,25 @@ inline void load_fft(Field& ctrl, ossia::fft& fft, const double* samples, int N)
 // component. Borrow list elements; only the inline vector component needs a
 // temporary. An empty list means no event, not zero.
 inline const ossia::value* voice_component(
-    const ossia::value& src, std::size_t voice, ossia::value& scalar) noexcept
+    const ossia::value& src, std::size_t voice, ossia::value& scalar,
+    bool extend = true) noexcept
 {
   if(auto* list = src.target<std::vector<ossia::value>>())
-    return list->empty() ? nullptr : &(*list)[std::min(voice, list->size() - 1)];
+    return list->empty() || (!extend && voice >= list->size())
+               ? nullptr : &(*list)[std::min(voice, list->size() - 1)];
+  const auto component = [&](const auto& v) -> const ossia::value* {
+    if(!extend && voice >= v.size())
+      return nullptr;
+    scalar = v[std::min(voice, v.size() - 1)];
+    return &scalar;
+  };
   if(auto* v = src.target<ossia::vec2f>())
-    scalar = (*v)[std::min<std::size_t>(voice, 1)];
-  else if(auto* v = src.target<ossia::vec3f>())
-    scalar = (*v)[std::min<std::size_t>(voice, 2)];
-  else if(auto* v = src.target<ossia::vec4f>())
-    scalar = (*v)[std::min<std::size_t>(voice, 3)];
-  else
-    return &src;
-  return &scalar;
+    return component(*v);
+  if(auto* v = src.target<ossia::vec3f>())
+    return component(*v);
+  if(auto* v = src.target<ossia::vec4f>())
+    return component(*v);
+  return &src;
 }
 
 template <typename Exec_T, typename Obj_T>
@@ -139,6 +146,14 @@ struct process_before_run
   int start{};
   int frames{};
   std::size_t voice{};
+
+  // Spans clamp events outside the entire buffer, not outside a slice.
+  // Use the same timestamp for the scalar mirror and the timed rows.
+  int64_t span_frame(int64_t ts) const noexcept
+  {
+    const auto end = std::max<int64_t>(self.tick_buffer_size, int64_t(start) + frames);
+    return std::clamp<int64_t>(ts, 0, std::max<int64_t>(end - 1, 0));
+  }
 
   template <typename Field>
   const ossia::value*
@@ -158,11 +173,29 @@ struct process_before_run
       }
       return &src;
     }
-    else if constexpr(voice_scalar<Obj_T, Field>)
+    else if constexpr(voice_scalar<Obj_T, Field> || voice_event<Obj_T, Field>)
     {
-      auto* v = voice_component(src, voice, scalar);
+      // Events address only the named voices, unlike persistent controls.
+      // An empty slot in a sparse list is absence, not numeric zero.
+      auto* v = voice_component(src, voice, scalar, !voice_event<Obj_T, Field>);
       if(!v || !v->valid())
         return nullptr;
+      if(const auto* slot = v->target<std::vector<ossia::value>>(); slot && slot->empty())
+        return nullptr;
+      if constexpr(voice_event<Obj_T, Field>)
+      {
+        if constexpr(std::is_empty_v<typename decltype(Field::value)::value_type>)
+        {
+          // Any scalar is still a bang. Within a mask only impulses and
+          // non-zero numbers are hits; never invent hits for absent slots.
+          if(v != &src && !v->target<ossia::impulse>())
+          {
+            bool hit{};
+            if(!oscr::from_ossia_value(*v, hit) || !hit)
+              return nullptr;
+          }
+        }
+      }
       if constexpr(momentary_bool_port<Field> && !avnd::enum_ish_parameter<Field>)
       {
         if(!v->target<bool>() && !v->target<int>() && !v->target<float>()
@@ -196,11 +229,19 @@ struct process_before_run
     // previous event for this voice, nor does a later slice affect this one.
     for(auto it = data.rbegin(); it != data.rend(); ++it)
     {
-      if constexpr((voice_scalar<Obj_T, Field> || voice_chooser<Obj_T, Field>
-                    || avnd::enum_ish_parameter<Field>)
-                   && avnd::sample_accurate_parameter_port<Field>)
-        if(it->timestamp < start || it->timestamp >= start + frames)
+      if constexpr(avnd::span_sample_accurate_parameter_port<Field>)
+      {
+        const auto t = span_frame(it->timestamp);
+        if(t < start || t >= int64_t(start) + frames)
           continue;
+      }
+      else if constexpr((voice_scalar<Obj_T, Field> || voice_event<Obj_T, Field>
+                         || voice_chooser<Obj_T, Field> || avnd::enum_ish_parameter<Field>)
+                        && avnd::sample_accurate_parameter_port<Field>)
+      {
+        if(it->timestamp < start || it->timestamp >= int64_t(start) + frames)
+          continue;
+      }
       ossia::value scalar;
       const auto* v = select<Field>(it->value, scalar);
       if(!v)
@@ -216,7 +257,7 @@ struct process_before_run
           {
             ctrl.value = true;
             if_possible(ctrl.update(impl));
-            self.control.momentary_presses.set(control_index);
+            self.momentary_presses(voice).set(control_index);
           }
           self.control.inputs_set.set(control_index);
           return;
@@ -396,12 +437,6 @@ struct process_before_run
 
     buf.clear();
 
-    // The graph runs the node once per slice of the buffer with the same port
-    // data: a message outside of this slice is for another one. Only those
-    // stamped outside of the whole buffer have no slice; they go to its ends.
-    const int64_t last_frame
-        = std::max<int64_t>(self.tick_buffer_size, int64_t(start) + frames) - 1;
-
     const auto add = [&](const ossia::value& val, int64_t t, bool replace = false) {
       ossia::value scalar;
       auto* v = select<Field>(val, scalar);
@@ -419,7 +454,7 @@ struct process_before_run
     int64_t latest_frame{};
     for(const auto& [val, ts] : port->get_data())
     {
-      const int64_t t = std::clamp<int64_t>(ts, 0, std::max<int64_t>(last_frame, 0));
+      const int64_t t = span_frame(ts);
       if(t < start || t >= int64_t(start) + frames)
         continue;
 

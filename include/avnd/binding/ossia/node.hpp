@@ -118,9 +118,6 @@ struct node_control_buffers : avnd::control_storage<T>
 };
 
 template <independent_voice_inputs T>
-  requires(
-      avnd::span_timed_parameter_input_introspection<T>::size > 0
-      || avnd::linear_timed_parameter_input_introspection<T>::size > 0)
 struct node_control_buffers<T> : avnd::control_storage<T>
 {
   using spans = avnd::span_timed_parameter_input_introspection<T>;
@@ -129,6 +126,7 @@ struct node_control_buffers<T> : avnd::control_storage<T>
       : avnd::span_timed_param_input_storage<T>
       , avnd::linear_timed_param_input_storage<T>
   {
+    std::bitset<avnd::control_input_introspection<T>::size> presses;
   };
   std::vector<row> extra;
   auto& timed_spans(std::size_t voice) noexcept
@@ -730,20 +728,30 @@ public:
     }
   }
 
+  auto& momentary_presses(std::size_t voice) noexcept
+  {
+    if constexpr(independent_voice_inputs<T>)
+      if(voice)
+        return this->control_buffers.extra[voice - 1].presses;
+    return this->control.momentary_presses;
+  }
+
   void finish_run()
   {
     // Bool controls pressed by an impulse were on for this tick only
     if constexpr(avnd::control_input_introspection<T>::size > 0)
     {
-      if(this->control.momentary_presses.any())
+      std::size_t voice = 0;
+      for(auto [impl, i, o] : this->impl.full_state())
       {
-        // Inputs only: the indices are control-input indices
-        for(auto [impl, i, o] : this->impl.full_state())
+        auto& pressed = momentary_presses(voice);
+        if(pressed.any())
         {
-          release_momentary_buttons<safe_node_base, T> f{*this, impl};
+          release_momentary_buttons<safe_node_base, T> f{*this, impl, voice};
           this->process_inputs_impl(f, i);
+          pressed.reset();
         }
-        this->control.momentary_presses.reset();
+        ++voice;
       }
     }
 
