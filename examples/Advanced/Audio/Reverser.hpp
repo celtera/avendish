@@ -119,7 +119,7 @@ struct Reverser
   rhythm::Slice slice;
   double position{};
   bool complete{}, newChunk{};
-  int direction{1}, age{}, mode{-1}, recorded{};
+  int direction{1}, age{}, mode{-1}, recorded{}, sinceTurn{-1};
   void prepare(halp::setup setup) { tape.prepare(setup); }
   void reset() noexcept
   {
@@ -130,6 +130,7 @@ struct Reverser
       tape.saved = 0;
     }
     age = recorded = 0;
+    sinceTurn = -1;
     direction = inputs.mode.value == inputs.mode.PingPong ? 1 : -1;
     position = direction == 1 ? 0. : slice.size - 1.;
   }
@@ -208,8 +209,10 @@ struct Reverser
       const int a = point(p.a), b = point(p.b);
       const int first = std::min({a, b, size - 1});
       const int last = std::max(first, std::max(a, b) - 1);
+      double gain = 1.;
       if(ping)
       {
+        const int before = direction;
         if(position >= last)
         {
           position = last;
@@ -220,6 +223,30 @@ struct Reverser
           direction = 1;
           outputs.repeat(i);
         }
+        // Both sides of a bounce play the same material in reverse order.
+        // A reflected crossfade would blend it with itself. Instead centre
+        // a smooth gain dip on the turn, without moving either endpoint.
+        if(direction != before)
+          sinceTurn = 0;
+        if(tape.playback.fade && last - first >= 2. * speed)
+        {
+          const double span
+              = std::min(double(tape.playback.fade), (last - first) / speed);
+          double distance = (direction > 0 ? last - position : position - first) / speed;
+          // While capturing, each forward step starts no later than the
+          // newest recorded frame, even when Speed is greater than one.
+          if(direction > 0 && !complete && speed > 1.)
+            distance = std::max(distance, std::ceil(last - (slice.size - 1) - speed) + 1.);
+          if(sinceTurn >= 0)
+            distance = std::min(distance, double(sinceTurn));
+          if(2. * distance < span)
+          {
+            const double x = 2. * distance / span;
+            gain = x * x * (3. - 2. * x);
+          }
+        }
+        if(sinceTurn >= 0 && sinceTurn < tape.history.capacity)
+          ++sinceTurn;
       }
       else if(position < first || position > last)
       {
@@ -237,7 +264,7 @@ struct Reverser
         const auto wet = tape.read(slice, position, direction * speed);
         if(p.mode.value == p.mode.Delay && !tape.playback.frozen)
           tape.record(tape.write, tape.history[tape.write] + wet * p.feedback.value);
-        emit(wet);
+        emit(wet * gain);
       }
       if(first != last || position < first)
         position += direction * speed;

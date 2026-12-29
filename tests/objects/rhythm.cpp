@@ -1773,3 +1773,88 @@ TEST_CASE("Beat Juggler: a soft hit stays soft across repeated and interrupted f
   CHECK(retrigger.front() == end);
   CHECK(retrigger.back() == Catch::Approx(1. / 127));
 }
+
+TEST_CASE("Reverser Fade softens both PingPong turns without retiming them",
+          "[rhythm][fade][reverser]")
+{
+  const float speed = GENERATE(.5f, 1.f, 2.f);
+  Host<ao::Reverser> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 128.f / 1024;
+  p.a.value = .25f;
+  p.b.value = .75f;
+  p.speed.value = speed;
+  p.fade.value = 16.f / 1024;
+  // Use preroll so the forward pass can run faster than the write head.
+  p.active.value = false;
+  h.run(128, 0, true);
+  p.active.value = true;
+  p.freeze.value = true;
+  // The initial forward pass crosses A without turning. Only the return
+  // from B should fade at A. Split the callback just before each endpoint.
+  const int b = int(std::ceil(95. / speed));
+  const int leg = int(std::ceil(63. / speed));
+  const auto forward = h.run(b, 0, true);
+  CHECK(forward[int(32 / speed)] == 1.);
+  CHECK(forward[b - 9] == 1.);
+  CHECK(forward[b - 4] < 1.);
+  const auto reverse = h.run(leg, 0, true);
+  CHECK(h.fx.direction == -1);
+  CHECK(reverse.front() == 0.);
+  CHECK(reverse[4] == Catch::Approx(.5));
+  CHECK(reverse[8] == 1.);
+  CHECK(reverse[leg - 4] < 1.);
+  const auto returning = h.run(10, 0, true);
+  CHECK(h.fx.direction == 1);
+  CHECK(returning.front() == 0.);
+  CHECK(returning[4] > 0.);
+  CHECK(returning[4] < 1.);
+  CHECK(returning[9] == 1.);
+}
+
+TEST_CASE("Reverser Fade changes the default PingPong sine at both endpoints",
+          "[rhythm][fade][reverser]")
+{
+  auto render = [](float fade) {
+    Host<ao::Reverser> h{1, 48000.};
+    h.tone = 441. / 48000.;
+    h.fx.inputs.fade.value = fade;
+    std::vector<double> samples;
+    for(int i = 0; i < 50; ++i)
+    {
+      auto block = h.run(256);
+      samples.insert(samples.end(), block.begin(), block.end());
+    }
+    return samples;
+  };
+  const auto dry = render(0.f);
+  const auto shortFade = render(.0025f);
+  const auto longFade = render(.05f);
+  for(int turn : {5999, 11998})
+  {
+    CAPTURE(turn);
+    CHECK(std::abs(dry[turn]) > .01);
+    CHECK(std::abs(longFade[turn]) < 1e-8);
+    CHECK(std::abs(shortFade[turn - 30]) < std::abs(dry[turn - 30]));
+    CHECK(shortFade[turn - 600] == dry[turn - 600]);
+    CHECK(longFade[turn - 600] == Catch::Approx(.5 * dry[turn - 600]));
+    CHECK(longFade[turn + 600] == Catch::Approx(.5 * dry[turn + 600]));
+    CHECK(longFade[turn - 1200] == dry[turn - 1200]);
+  }
+}
+
+TEST_CASE("Reverser Fade follows a fast first pass limited by live capture",
+          "[rhythm][fade][reverser]")
+{
+  Host<ao::Reverser> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 128.f / 1024;
+  p.speed.value = 2.f;
+  p.fade.value = 16.f / 1024;
+  const auto forward = h.run(126, 0, true);
+  CHECK(forward[118] == 1.);
+  CHECK(forward[122] == Catch::Approx(.5));
+  CHECK(h.run(1, 0, true).front() == 0.);
+  CHECK(h.fx.direction == -1);
+  CHECK(h.run(8, 0, true).back() == 1.);
+}
