@@ -47,6 +47,13 @@ struct Scratch
       halp_meta(description, "Maximum scrub speed. Zero is unlimited.")
     } limit;
     rhythm::Scope scope;
+    struct : halp::time_chooser<"Brake", halp::range{0., 4., 0.}>
+    {
+      halp_meta(
+          description,
+          "Time to slow the live audio to a stop when Hold is pressed. "
+          "Zero stops immediately. Moving Position interrupts the brake.")
+    } brake;
   } inputs;
   struct
   {
@@ -89,6 +96,7 @@ struct Scratch
           halp_meta(alignment, halp::alignments::left)
           halp_meta(spacing, 6)
           halp::control<&ins::touch, halp::label_as("Hold")> touch;
+          halp::control<&ins::brake> brake;
           halp::control<&ins::time> time;
           halp::control<&ins::glide> glide;
           halp::control<&ins::limit, rhythm::compact> limit;
@@ -110,6 +118,8 @@ struct Scratch
 
   double hand{.5}, parked{.5}, playhead{}, target{}, velocity{};
   int remaining{};
+  int brakeFrames{}, brakeAge{};
+  double brakeHand{}, lag{};
   bool touching{}, grabbed{}, automated{};
   void process_message(bool on) noexcept { grabbed = on; }
   rhythm::Slice slice;
@@ -120,6 +130,7 @@ struct Scratch
     if(slice.size > 1)
       parked = playhead / (slice.size - 1);
     slice = {};
+    brakeFrames = 0;
     remaining = 0;
     automated = false;
     tape.saved = 0;
@@ -149,8 +160,22 @@ struct Scratch
         }
         ++event;
       }
+      const bool wasTouching = touching;
       touching = rhythm::switched(inputs.touch, i, touching);
       const bool held = touching || grabbed;
+      if(touching && !wasTouching && !slice.size && inputs.brake.value > 0.)
+      {
+        brakeFrames = std::max(2, tape.length(inputs.brake));
+        brakeAge = 0;
+        brakeHand = hand;
+        lag = 0.;
+      }
+      if(brakeFrames && (!touching || grabbed || moved || hand != brakeHand
+                         || tape.playback.triggered))
+      {
+        brakeFrames = 0;
+        tape.playback.jump();
+      }
       if(tape.playback.triggered)
       {
         if(slice.size)
@@ -178,13 +203,30 @@ struct Scratch
         emit(inputs.audio[i]);
         return;
       }
-      if(!slice.size)
+      // Capture independently of braking: a short recording history must
+      // not delay the slowdown, and the gesture must keep its original take.
+      if(!slice.size && (!brakeFrames || tape.available >= tape.length(inputs.time)))
       {
         if(!tape.capture(slice, inputs.time, inputs.audio, i, emit))
           return;
         playhead = target = parked * (slice.size - 1);
         outputs.capture(i);
-        tape.playback.jump();
+        if(!brakeFrames)
+          tape.playback.jump();
+      }
+      if(brakeFrames)
+      {
+        if(brakeAge == brakeFrames - 1)
+        {
+          outputs.speed.value = 0.;
+          emit(0.);
+          return;
+        }
+        const double speed = 1. - double(brakeAge++) / (brakeFrames - 1);
+        outputs.speed.value = speed;
+        emit(tape.delay(lag) * std::min(1., speed * 8.));
+        lag += 1. - speed;
+        return;
       }
       const double next = std::clamp(hand, 0., 1.) * (slice.size - 1);
       if(halp::safe_isfinite(next) && next != target)

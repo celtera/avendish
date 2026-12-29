@@ -1922,3 +1922,45 @@ TEST_CASE("Scratch: Trigger launches from centre and Hold reuses the captured ta
     CHECK_FALSE(h.fx.slice.size);
   }
 }
+
+TEST_CASE("Scratch: Hold brakes the live tape without delaying capture", "[rhythm][scratch][brake]")
+{
+  Host<ao::Scratch> h;
+  auto& fx = h.fx;
+  auto& p = fx.inputs;
+  REQUIRE(p.brake.value == 0.);
+  p.brake.value = 9.f / 1024;
+  p.time.value = 9.f / 1024;
+  p.glide.value = 4.f / 1024;
+  h.run(12);
+  p.touch.values[2] = true;
+  CHECK(h.run(4) == std::vector<double>{13., 14., 15., 16.});
+  p.touch.values.clear();
+  p.touch.value = true;
+  REQUIRE(fx.slice.size == 9);
+  const int start = fx.slice.start;
+  CHECK(fx.outputs.speed.value == .875f);
+  SECTION("Brake length and speed survive callback splits and a held control")
+  {
+    CHECK(h.run(3) == std::vector<double>{16.875, 17.625, 18.25});
+    CHECK(fx.outputs.speed.value == .5f);
+    CHECK(h.run(4) == std::vector<double>{18.75, 19.125, 19.375, 0.});
+    CHECK(fx.outputs.speed.value == 0.f);
+    CHECK(h.run(8) == std::vector<double>(8, 0.));
+    CHECK(fx.slice.start == start);
+  }
+  SECTION("Releasing early returns to live immediately")
+  {
+    p.touch.value = false;
+    CHECK(h.run(2) == std::vector<double>{17., 18.});
+    CHECK_FALSE(fx.slice.size);
+  }
+  SECTION("Position and Trigger can take over during braking")
+  {
+    p.position.value = 1.f;
+    if(GENERATE(false, true))
+      p.trigger.values[0].emplace();
+    CHECK(h.run(5) == std::vector<double>{11., 12., 13., 14., 0.});
+    CHECK(fx.slice.start == start);
+  }
+}
