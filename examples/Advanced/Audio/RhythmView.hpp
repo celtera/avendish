@@ -33,7 +33,7 @@ struct Preview
   float cursor{};
   int index{};
   bool active{}, bypassed{}, held{}, pending{};
-  int available{};
+  int available{}, writing{};
   int durationChoices{};
   enum State
   {
@@ -238,50 +238,106 @@ struct MotorMeter : PreviewItem
   }
 };
 
+struct PadHit
+{
+  int number{};
+  int velocity{127};
+};
+
 struct Pads : PreviewItem
 {
   static constexpr int side = 8, count = side * side;
-  static constexpr double rowHeight = 26.;
+  static constexpr double gap = 2., rowHeight = 34.;
   static constexpr double height() { return rowHeight * side; }
   int rows() const noexcept { return (bankSize + side - 1) / side; }
   double preferred_height() const noexcept { return rowHeight * rows(); }
-  int bankSize{16};
-  std::function<void(int)> hit;
-  int firstNote{36};
+  int bankSize{16}, firstNote{36}, pressed{};
+  std::function<void(PadHit)> hit;
+
+  struct Face
+  {
+    double x, y, w, h;
+  };
+  Face face(int i) const noexcept
+  {
+    const double pitch = (width() - gap) / side;
+    const int column = i % side;
+    const double left = std::round(column * pitch) + gap;
+    return {left, i / side * rowHeight + gap / 2.,
+            std::round((column + 1) * pitch) - left, rowHeight - gap};
+  }
+
   bool mouse_press(double x, double y)
   {
-    if(x < 0. || x >= width() || y < 0. || y >= preferred_height())
-      return false;
-    const int pad = 1 + int(side * x / width()) + side * int(y / rowHeight);
-    if(pad > bankSize)
-      return false;
-    if(hit)
-      hit(pad);
-    return true;
+    for(int i = 0; i < bankSize; ++i)
+    {
+      const auto r = face(i);
+      if(x < r.x || x > r.x + r.w || y < r.y || y > r.y + r.h)
+        continue;
+      pressed = i + 1;
+      if(hit)
+        hit({pressed, int(std::lround(1. + 126. * (y - r.y) / r.h))});
+      if(update)
+        update();
+      return true;
+    }
+    return false;
   }
-  bool mouse_release(double, double) { return true; }
+  void mouse_release(double, double)
+  {
+    pressed = 0;
+    if(update)
+      update();
+  }
+
   void paint(auto ctx)
   {
     using enum halp::colors;
-    for(int i = 0; i < rows() * side; ++i)
+    static constexpr const char* names[]{
+        "C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    const int cells = rows() * side;
+    for(int i = 0; i < cells; ++i)
     {
-      const double x = i % side * width() / side, y = i / side * rowHeight;
-      const bool selected = i < bankSize && preview.active && preview.index == i + 1;
-      rect(
-          ctx,
-          i >= bankSize           ? background_dark
-          : selected              ? runtime_value_mid
-          : i < preview.available ? editable_value_dark
-                                  : background_darker,
-          x, y, width() / side - 2, rowHeight - 2);
-      char buf[24];
-      if(firstNote >= 0 && firstNote + i <= 127 && i < bankSize)
-        std::snprintf(buf, sizeof buf, "%02d  ·  %d", i + 1, firstNote + i);
-      else
-        std::snprintf(buf, sizeof buf, "%02d", i + 1);
+      const auto [x, y, w, h] = face(i);
+      const bool enabled = i < bankSize;
+      const bool selected = enabled && (pressed == i + 1
+          || (preview.active && preview.index == i + 1));
+      const bool ready = enabled && i < preview.available;
+      const bool writing = enabled && preview.writing == i + 1;
       ctx.begin_path();
-      ctx.draw_text(x, y, width() / side - 2., rowHeight - 2., buf);
-      ctx.set_fill_color(selected ? background_darker : i < bankSize && i < preview.available ? lighter : mid);
+      ctx.draw_rounded_rect(x, y, w, h, 2.);
+      const auto playing = writing ? runtime_value_light : runtime_value_mid;
+      ctx.set_fill_color(!enabled ? background_dark : selected ? playing
+                                    : ready ? editable_value_mid : editable_value_dark);
+      ctx.fill();
+
+      char text[8];
+      std::snprintf(text, sizeof(text), "%02d", i + 1);
+      ctx.begin_path();
+      ctx.set_font_size(13.);
+      ctx.draw_text(x, y, w, h, text);
+      ctx.set_fill_color(!enabled ? mid : selected ? background_darker
+                                        : ready ? runtime_value_light : light);
+      ctx.fill();
+
+      if(writing)
+      {
+        ctx.begin_path();
+        ctx.draw_circle(x + 7., y + h - 7., 3.);
+        ctx.set_fill_color(runtime_value_mid);
+        ctx.fill();
+      }
+
+      const int note = firstNote + i;
+      if(!enabled || firstNote < 0 || note > 127)
+        continue;
+      ctx.set_font_size(8.);
+      ctx.begin_path();
+      std::snprintf(text, sizeof(text), "%s%d", names[note % 12], note / 12 - 1);
+      ctx.draw_text(x + 3., y + 9., text);
+      std::snprintf(text, sizeof(text), "%d", note);
+      ctx.draw_text(x + w - ctx.text_width(text) - 3., y + 9., text);
+      ctx.set_fill_color(selected ? background_darker : lighter);
       ctx.fill();
     }
   }

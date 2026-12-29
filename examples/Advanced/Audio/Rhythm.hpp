@@ -15,6 +15,7 @@
 #include <array>
 #include <cstddef>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace ao::rhythm
@@ -192,19 +193,21 @@ struct Playback
   bool discontinuity{}, active{true}, pending{}, frozen{}, jumped{}, cut{}, playing{};
   int fade{}, duration{}, limit{}, remaining{};
   double end{}, rate{};
-  // Non-tape processors and interrupted fades fall back to the last output.
-  // Never start a fade from silence on the first frame after a seek.
-  struct Transition
-  {
-    double last{}, before{};
-  };
+  // Reflect the actual wet signal at a cut, not a reconstruction from a
+  // single read head. It includes envelopes, grain blends, velocity, and
+  // any unfinished crossfade. The two cursors move in opposite directions,
+  // so two maximum fades suffice even when cuts interrupt one another.
+  std::vector<double> tailBuffer;
+  int write{}, read{}, history{};
   bool fromLive{}, started{}, interrupted{};
-  Transition state{};
 
-  void prepare(double sr) noexcept
+  void prepare(double sr)
   {
+    auto storage = std::move(tailBuffer);
     *this = {};
     rate = sr;
+    storage.resize(2 * std::max(1, int(std::round(sr * .05))));
+    tailBuffer = std::move(storage);
   }
   void jump() noexcept { cut = true; }
   // Leave the second half of a short slice at full level. Otherwise the
@@ -239,10 +242,9 @@ struct Playback
         frozen = true;
       else
         frozen = false;
-      state = {};
+      write = history = 0;
     }
     fade = int(std::round(rate * bounded(in.fade.value, 0., .05)));
-    remaining = std::min(remaining, fade);
     const double mix = bounded(in.mix.value, 0., 1.);
     const auto& events = in.active.values;
     auto event = events.begin();
@@ -331,23 +333,33 @@ struct Playback
         observe(i, active);
       auto emit = [&](double wet) {
         const double dry = in.audio[i];
-        double sample = std::lerp(dry, wet, mix);
         if(cut && started)
         {
           interrupted = remaining != 0;
-          remaining = duration = limit;
-          state.before = state.last;
+          if(interrupted)
+            fromLive = false;
+          remaining = duration = std::min(limit, history);
+          read = write;
         }
         if(remaining)
         {
-          double previous = fromLive ? dry : state.before;
-          if constexpr(!std::is_same_v<Tail, std::nullptr_t>)
-            if(!fromLive && !interrupted)
-              previous = std::lerp(dry, tail(dry), mix);
-          sample = std::lerp(sample, previous, double(remaining) / duration);
+          if(!read)
+            read = int(tailBuffer.size());
+          double previous = tailBuffer[--read];
+          if(fromLive)
+            previous = dry;
+          else if constexpr(!std::is_same_v<Tail, std::nullptr_t>)
+          {
+            if(!interrupted)
+              previous = tail(previous);
+          }
+          wet = std::lerp(wet, previous, double(remaining) / duration);
         }
-        state.last = sample;
-        out[i] = sample;
+        tailBuffer[write] = wet;
+        if(++write == int(tailBuffer.size()))
+          write = 0;
+        history = std::min(history + 1, int(tailBuffer.size()) / 2);
+        out[i] = std::lerp(dry, wet, mix);
       };
       if(active)
         process(i, emit);

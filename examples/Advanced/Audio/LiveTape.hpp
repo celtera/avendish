@@ -21,42 +21,6 @@ struct Slice
   int start{}, size{};
 };
 
-// The outgoing head reflects back into the completed slice during the
-// overlap. Both heads stay inside the recording, even on the first loop;
-// neither the loop clock nor the live path has to wait for future samples.
-struct LoopFade
-{
-  Slice tail{};
-  int duration{}, age{};
-  double previous{}, velocity{};
-  void begin(Playback& playback, Slice loop, double last, double speed) noexcept
-  {
-    tail = loop;
-    age = 0;
-    duration
-        = std::min(playback.fade, int(.5 * loop.size / std::max(1., std::abs(speed))));
-    previous = last;
-    velocity = speed;
-    if(!duration)
-      playback.jump();
-  }
-  double blend(auto& tape, double sample) const noexcept
-  {
-    if(age >= duration)
-      return sample;
-    const double position
-        = std::clamp(previous - age * velocity, 0., double(tail.size - 1));
-    return std::lerp(
-        tape.sample({tail, position, velocity, 1., tape.saved}), sample,
-        double(age) / duration);
-  }
-  void advance() noexcept
-  {
-    if(age < duration)
-      ++age;
-  }
-};
-
 struct Motor
 {
   double phase{}, lag{};
@@ -213,14 +177,12 @@ struct TapePeaks
 
 struct LiveTape
 {
-  struct Head
+  // A delay can continue forward through a cut, unlike an exhausted loop.
+  struct Delay
   {
-    Slice slice{};
-    double position{}, speed{}, gain{1.};
-    int saved{};
-    bool liveDelay{}, add{};
-  };
-  Head head, previousHead, outgoing;
+    double distance{}, speed{};
+    bool active{};
+  } delayed, previousDelay, outgoing;
   const Sinc* filter{};
   History history;
   TapePeaks peaks;
@@ -305,71 +267,75 @@ struct LiveTape
     return true;
   }
 
-  double sample(const Head& h) noexcept
+  double interpolate(double position, double speed, auto fetch) const noexcept
   {
-    auto fetch = [&](int index) {
-      if(h.liveDelay)
-        return history[behind(std::clamp(index, 0, std::max(0, available)))];
-      if(index < 0 || index >= h.slice.size)
-      {
-        index %= h.slice.size;
-        if(index < 0)
-          index += h.slice.size;
-      }
-      if(h.slice.start == ring || index < h.saved)
-        return history[ring + index];
-      int frame = h.slice.start + index;
-      return history[frame >= ring ? frame - ring : frame];
-    };
-    if(!h.liveDelay && h.slice.size == 1)
-      return fetch(0);
-    if(std::abs(h.speed) > 1.00001)
-      return filter->sample(h.position, h.speed, fetch);
-    const int index = int(h.position);
-    if(h.position == index)
+    if(std::abs(speed) > 1.00001)
+      return filter->sample(position, speed, fetch);
+    const int index = int(position);
+    if(position == index)
       return fetch(index);
-    return std::lerp(fetch(index), fetch(index + 1), h.position - index);
+    return std::lerp(fetch(index), fetch(index + 1), position - index);
   }
 
-  double read(
-      Slice slice, double offset, double speed = 1., double gain = 1.,
-      bool add = false) noexcept
+  double read(Slice slice, double offset, double speed = 1.) noexcept
   {
-    const Head next{slice, offset, speed, gain, saved, false, add};
-    head = next;
-    return sample(next);
+    auto fetch = [&](int index) {
+      if(index < 0 || index >= slice.size)
+      {
+        // With a crossfade the opposite edge belongs to a different head.
+        // Keep both the sinc kernel and fractional interpolation on this side.
+        if(playback.fade)
+          index = std::clamp(index, 0, slice.size - 1);
+        else
+        {
+          index %= slice.size;
+          if(index < 0)
+            index += slice.size;
+        }
+      }
+      if(slice.start == ring)
+        return history[ring + index];
+      return history[address(slice, index)];
+    };
+    return slice.size == 1 ? fetch(0) : interpolate(offset, speed, fetch);
+  }
+
+  // Resolve the unwrapped read position once. The cache counter or musical
+  // repeat can run at a different rate, especially for pitched slices.
+  double loop_position(double cursor, int size, double speed) noexcept
+  {
+    if(cursor < 0. || cursor >= size)
+    {
+      playback.jump();
+      cursor = wrap(cursor, size);
+    }
+    if(playback.cut && speed != 0.)
+      playback.limit_fade(int(size / std::max(.125, std::abs(speed))));
+    return cursor;
   }
 
   double delay(double distance, double speed = 1.) noexcept
   {
-    distance = bounded(distance, 0., double(std::max(0, available)));
-    const Head next{{}, distance, speed, 1., 0, true};
-    head = next;
-    return sample(next);
+    const int limit = std::max(0, available);
+    return interpolate(bounded(distance, 0., double(limit)), speed, [&](int index) {
+      return history[behind(std::clamp(index, 0, limit))];
+    });
   }
 
-  // Continue the old trajectory, including through bypass. Reflect at an
-  // exhausted edge: wrapping there would add another discontinuity to the fade.
-  double tail(double dry) noexcept
+  double moving_delay(double distance, double speed) noexcept
+  {
+    delayed = {bounded(distance, 0., double(std::max(0, available))), speed, true};
+    return delay(delayed.distance, speed);
+  }
+
+  double tail(double reflected) noexcept
   {
     if(playback.cut)
-      outgoing = previousHead;
-    auto& h = outgoing;
-    if(h.liveDelay)
-    {
-      h.position
-          = std::clamp(h.position + 1. - h.speed, 0., double(std::max(0, available)));
-    }
-    else if(!h.slice.size)
-      return dry;
-    else
-    {
-      const double next = h.position + h.speed;
-      if(next < 0. || next > h.slice.size - 1.)
-        h.speed = -h.speed;
-      h.position = std::clamp(h.position + h.speed, 0., h.slice.size - 1.);
-    }
-    return sample(h) * h.gain + (h.add ? dry : 0.);
+      outgoing = previousDelay;
+    if(!outgoing.active)
+      return reflected;
+    outgoing.distance += 1. - outgoing.speed;
+    return delay(outgoing.distance, outgoing.speed);
   }
 
   void envelope(Slice s, Preview& p) noexcept
@@ -431,6 +397,7 @@ struct LiveTape
     {
       p.pending |= fx.queued != 0;
       p.available = fx.outputs.available.value;
+      p.writing = fx.writing_pad();
       if(fx.number > p.available)
         p.state = Preview::Waiting;
     }
@@ -505,7 +472,7 @@ struct LiveTape
     constexpr bool separate = requires { Effect::independent_loop; };
     if(!ring)
     {
-      head = previousHead = outgoing = {};
+      delayed = previousDelay = outgoing = {};
       write = 0;
       available = -1;
       ring = history.capacity + (banks > 1 ? int(8 * history.rate) : 0);
@@ -531,8 +498,8 @@ struct LiveTape
         if(!fx.slice.size)
           saved = 0;
     }, process, [&](int i, bool active) {
-      previousHead = head;
-      head = {};
+      previousDelay = delayed;
+      delayed = {};
       // Resolve pad and slice events before deciding whether the requested
       // history is complete, including on the Freeze edge itself.
       if constexpr(!std::is_same_v<Select, std::nullptr_t>)
@@ -542,8 +509,6 @@ struct LiveTape
         if(fx.clearing)
         {
           release();
-          playback.remaining = 0;
-          playback.cut = false;
           fx.outputs.frozen.value = false;
           return;
         }
@@ -576,10 +541,20 @@ struct LiveTape
       // the freeze edge so that previous() includes the last recorded sample.
       if(!held && !(pause && paused))
       {
-        if(++write == ring)
-          write = 0;
-        if(available < history.capacity)
-          ++available;
+        // A bank pauses with write pointing one past the last completed
+        // frame. On resume replace that sentinel, not the following frame.
+        bool advance = true;
+        if constexpr(requires { fx.lock_bank(); })
+          advance = !paused || available < 0;
+        if(advance)
+        {
+          if constexpr(requires { fx.lock_bank(); })
+            fx.advance_bank();
+          if(++write == ring)
+            write = 0;
+          if(available < history.capacity)
+            ++available;
+        }
         record(write, p.audio[i]);
       }
       paused = pause;
@@ -592,7 +567,7 @@ struct LiveTape
         if constexpr(requires { fx.lock_bank(); })
           fx.outputs.frozen.value |= fx.lock_bank();
       }
-    }, [&](double dry) { return tail(dry); });
+    }, [&](double reflected) { return tail(reflected); });
     if constexpr(requires { fx.send_message; })
       preview(fx, tick.frames);
   }

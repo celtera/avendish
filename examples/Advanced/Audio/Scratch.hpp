@@ -181,6 +181,11 @@ struct Scratch
       }
       if(remaining > 0)
       {
+        if(outputs.speed.value == 0. && !tape.playback.cut && remaining > 1)
+        {
+          tape.playback.jump();
+          tape.playback.limit_fade(remaining);
+        }
         playhead = --remaining
                        ? std::clamp(playhead + velocity, 0., double(slice.size - 1))
                        : target;
@@ -193,6 +198,8 @@ struct Scratch
       else
       {
         automated = false;
+        if(outputs.speed.value != 0.)
+          tape.playback.jump();
         outputs.speed.value = 0.;
         // A stopped hand produces silence, not a held DC sample.
         emit(0.);

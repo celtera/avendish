@@ -6,6 +6,7 @@
 
 #include <halp/midi.hpp>
 
+#include <cstdint>
 #include <optional>
 
 namespace ao
@@ -18,7 +19,9 @@ struct BeatJuggler
   halp_meta(author, "ossia score")
   halp_meta(
       description,
-      "Loop a beat from the rolling history, with slice one the most recent")
+      "Record into successive pads. The orange dot marks the recording pad. "
+      "Base Slice counts back from the newest. Press at the top for a soft hit "
+      "or at the bottom for full velocity.")
   halp_meta(uuid, "0c078a3c-5a02-4085-8343-3b28c1e9c557")
 
   static constexpr int maxPads = rhythm::Pads::count;
@@ -90,10 +93,10 @@ struct BeatJuggler
     halp_meta(layout, halp::layouts::vbox)
     struct bus
     {
-      std::function<void(int)> send_message;
+      std::function<void(rhythm::PadHit)> send_message;
       void init(ui& u)
       {
-        u.pads.hit = [this](int n) { send_message(n); };
+        u.pads.hit = [this](rhythm::PadHit hit) { send_message(hit); };
       }
       static void process_message(ui& u, rhythm::Preview p)
       {
@@ -171,7 +174,8 @@ struct BeatJuggler
   rhythm::LiveTape tape;
   void prepare(halp::setup setup)
   {
-    pressed = queued = 0;
+    pressed = {};
+    queued = 0;
     gain = queuedGain = 1.;
     clearing = locked = latched = false;
     tape.prepare(setup, 3, 32);
@@ -181,7 +185,9 @@ struct BeatJuggler
   rhythm::Slice source;
   bool copying{}, latched{};
   double cursor{}, gain{1.}, queuedGain{1.};
-  int last{}, pressed{}, queued{}, bankGrid{}, depth{};
+  rhythm::PadHit pressed;
+  int last{}, queued{}, bankGrid{}, depth{};
+  std::int64_t recorded{};
   bool clearing{}, locked{};
   int bank_size() const noexcept
   {
@@ -192,9 +198,35 @@ struct BeatJuggler
     return locked ? bankGrid : tape.length(inputs.grid);
   }
   bool lock_bank() const noexcept { return locked; }
-  void process_message(int pad) noexcept
+  // The slot clock advances with recording, not playback or wall time. It
+  // keeps going after available saturates and across physical ring wraps.
+  void advance_bank() noexcept
   {
-    if(pad > 0 && pad <= bank_size())
+    recorded = tape.available < tape.history.capacity ? tape.available + 1 : recorded + 1;
+  }
+  int writing_pad() const noexcept
+  {
+    if(clearing || tape.paused || tape.available < 0)
+      return 0;
+    if(inputs.fixed.value)
+      return depth - tape.available / bankGrid;
+    const int grid = grid_length();
+    const int slotCount = std::min(bank_size(), tape.history.capacity / grid);
+    return 1 + (recorded / grid) % slotCount;
+  }
+  rhythm::Slice pad_source(int grid, int pad) const noexcept
+  {
+    // Base Slice is a relative look-back. An explicit pad instead addresses
+    // its last *complete* take, even while the next take is being written.
+    if(!latched || inputs.fixed.value)
+      return tape.previous(grid, pad);
+    const int slotCount = std::min(bank_size(), tape.history.capacity / grid);
+    const int age = 1 + (recorded / grid + slotCount - pad) % slotCount;
+    return {tape.behind(age * grid + int(recorded % grid)), grid};
+  }
+  void process_message(rhythm::PadHit pad) noexcept
+  {
+    if(pad.number > 0 && pad.number <= bank_size())
       pressed = pad;
   }
   bool freeze_ready() const noexcept
@@ -206,6 +238,7 @@ struct BeatJuggler
   void reset() noexcept
   {
     source = {};
+    tape.saved = 0;
     frame = length = selected = 0;
   }
 
@@ -215,12 +248,15 @@ struct BeatJuggler
     const int limit = bank_size();
     if(queued > limit)
       queued = 0;
-    if(pressed > limit)
-      pressed = 0;
+    if(pressed.number > limit)
+      pressed = {};
     const auto& events = inputs.slice.values;
     auto event = events.begin();
     if(events.empty() && (!latched || last != inputs.slice.value))
     {
+      if(latched)
+        selected = 0;
+      latched = false;
       number = std::clamp(inputs.slice.value, 1, limit);
       gain = 1.;
     }
@@ -243,10 +279,10 @@ struct BeatJuggler
       queued = n;
       due = rhythm::gridFrame(inputs.quantize.value, t, tape.history.rate, i);
     };
-    if(pressed)
+    if(pressed.number)
     {
-      schedule(pressed, 0);
-      pressed = 0;
+      schedule(pressed.number, 0, pressed.velocity / 127.);
+      pressed = {};
     }
     else if(queued)
       schedule(queued, 0, queuedGain);
@@ -272,6 +308,8 @@ struct BeatJuggler
       const int next = std::clamp(number, 1, limit);
       if(outputs.available.value < next)
       {
+        if(outputs.index.value)
+          tape.playback.jump();
         outputs.index.value = 0;
         emit(inputs.audio[i]);
         return;
@@ -283,28 +321,26 @@ struct BeatJuggler
         frame = 0;
         cursor = speed < 0. ? length - 1. : 0.;
         tape.playback.jump();
-        source = tape.previous(grid, next);
+        source = pad_source(grid, next);
+        tape.saved = 0;
         copying = true;
       }
       outputs.index.value = selected;
-      outputs.position.value = cursor / length;
+      const double position = tape.loop_position(cursor, length, speed);
+      outputs.position.value = position / length;
       if(frame == 0)
-      {
         outputs.repeat(i);
-        if(!copying)
-          tape.playback.jump();
-      }
       // Cache one frame per tick of the first pass. The live recording keeps
       // advancing so even after a long hold another pad can pick a fresh beat.
       {
         if(copying)
-          tape.cache(frame, tape.read(source, frame));
+          tape.preserve(source);
         // The first pass can address the source directly while the cache
         // fills. Afterward read only the cache, even when crossing a wrap.
         emit(gain * tape.read(
-            copying ? source : rhythm::Slice{tape.ring, length}, cursor, speed));
+            copying ? source : rhythm::Slice{tape.ring, length}, position, speed));
       }
-      cursor = rhythm::wrap(cursor + speed, length);
+      cursor = position + speed;
       if(++frame == length)
       {
         frame = 0;
@@ -339,7 +375,10 @@ struct BeatJuggler
         if(offset >= 0 && offset < limit)
           launch(1 + offset, i, std::lerp(1., bytes[2] / 127., double(inputs.velocity.value)));
       }
-      clearing = rhythm::switched(inputs.clear, i, clearing);
+      const bool clear = rhythm::switched(inputs.clear, i, clearing);
+      if(clear && !clearing)
+        tape.playback.jump();
+      clearing = clear;
       if(clearing)
       {
         locked = latched = false;

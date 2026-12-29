@@ -246,7 +246,7 @@ struct Modulator
     } controls;
   };
   bool alternate{};
-  void prepare(rhythm::ChannelSetup setup) noexcept
+  void prepare(rhythm::ChannelSetup setup)
   {
     alternate = setup.subinstance % 2;
     rate = setup.rate;

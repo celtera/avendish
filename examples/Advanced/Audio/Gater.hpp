@@ -166,7 +166,7 @@ struct Gater
     }
   };
 
-  void prepare(halp::setup setup) noexcept
+  void prepare(halp::setup setup)
   {
     rate = setup.rate;
     playback.prepare(setup.rate);

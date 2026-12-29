@@ -141,13 +141,11 @@ struct PitchRepeat
   int frame{}, step{}, length{}, index{};
   double gain{1.};
   bool done{};
-  rhythm::LoopFade seam;
-  double position{}, previous{}, speed{};
+  double position{}, speed{};
   rhythm::Slice slice;
   void reset() noexcept
   {
     slice = {};
-    seam = {};
     frame = step = length = index = 0;
     gain = 1.;
     done = false;
@@ -181,10 +179,7 @@ struct PitchRepeat
         }
         else
         {
-          if(index)
-            seam.begin(tape.playback, slice, previous, speed);
-          else
-            tape.playback.jump();
+          tape.playback.jump();
           const int count = std::clamp(inputs.steps.value, 1, 16);
           const int note = index % count;
           step = (step + 1) % count;
@@ -202,15 +197,14 @@ struct PitchRepeat
           gain *= 1. - inputs.decay.value;
         }
       }
+      if(!done)
+        position = tape.loop_position(position, slice.size, speed);
       outputs.position.value = position / slice.size;
-      emit(
-          done ? inputs.audio[i]
-               : gain * seam.blend(tape, tape.read(slice, position, speed, gain)));
+      tape.playback.limit_fade(length);
+      emit(done ? inputs.audio[i] : gain * tape.read(slice, position, speed));
       if(!done)
       {
-        previous = position;
-        seam.advance();
-        position = rhythm::wrap(position + speed, slice.size);
+        position += speed;
         if(++frame == length)
           frame = 0;
       }

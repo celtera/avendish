@@ -169,7 +169,7 @@ struct TimeShaper
   rhythm::Slice slice;
   int frame{}, period{}, heldHead{};
   bool looping{}, wasDelay{};
-  double cursor{}, last{}, hand{};
+  double cursor{}, last{}, hand{}, heldPosition{};
   void reset() noexcept
   {
     frame = period = heldHead = 0;
@@ -237,7 +237,7 @@ struct TimeShaper
         index = cursor;
         cursor = rhythm::wrap(cursor + 4. * mapped - 2., slice.size);
       }
-      double speed = frame ? index - last : (delay ? 0. : 1.);
+      double speed = frame || delay ? index - last : 1.;
       last = index;
       if(std::abs(speed) > 8.)
       {
@@ -246,13 +246,19 @@ struct TimeShaper
       }
       outputs.phase.value = phase;
       outputs.position.value = index / std::max(1, slice.size - 1);
-      emit(
-          !delay ? tape.read(slice, index, speed)
-          : looping
-              ? tape.read(slice, rhythm::wrap(heldHead - index, slice.size), 1. - speed)
-              : tape.delay(index, 1. - speed));
-      if(looping && ++heldHead >= slice.size)
-        heldHead = 0;
+      if(!delay)
+        emit(tape.read(slice, index, speed));
+      else if(looping)
+      {
+        const double next = tape.playback.cut ? rhythm::wrap(heldHead - index, slice.size)
+                                              : heldPosition + 1. - speed;
+        heldPosition = tape.loop_position(next, slice.size, 1. - speed);
+        emit(tape.read(slice, heldPosition, 1. - speed));
+        if(++heldHead >= slice.size)
+          heldHead = 0;
+      }
+      else
+        emit(tape.moving_delay(index, 1. - speed));
       ++frame;
     });
   }

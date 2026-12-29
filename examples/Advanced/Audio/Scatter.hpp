@@ -215,7 +215,8 @@ struct Scatter
       {
         length = tape.duration(inputs.grid);
         count = 1;
-        tape.playback.jump();
+        if(slice.size)
+          tape.playback.jump();
         frame = 0;
         slice = {};
         const auto [chance, source, repeat, ratchets, jitter, pitchChance, shift, reverse]
@@ -265,11 +266,13 @@ struct Scatter
           tape.playback.jump();
         }
       }
-      outputs.position.value
-          = slice.size ? position / slice.size : double(frame) / length;
+      if(slice.size)
+        position = tape.loop_position(position, slice.size, speed);
+      outputs.position.value = slice.size ? position / slice.size : double(frame) / length;
+      tape.playback.limit_fade(length / count);
       emit(slice.size ? tape.read(slice, position, speed) : inputs.audio[i]);
       if(slice.size)
-        position = rhythm::wrap(position + speed, slice.size);
+        position += speed;
       ++frame;
     });
   }

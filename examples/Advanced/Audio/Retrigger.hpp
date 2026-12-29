@@ -312,18 +312,21 @@ struct Retrigger
           = index
             && (p.direction.value == p.direction.Backward
                 || (p.direction.value == p.direction.Alternate && (index % 2)));
-      double read = index ? rhythm::wrap(position * rate, window)
-                          : std::min(position, slice.size - 1) * 1.;
-      if(reverse)
-        read = rhythm::wrap(window - 1. - read, window);
+      const double speed = reverse ? -rate : rate;
+      double read = std::min(position, slice.size - 1);
+      if(index)
+      {
+        const double first = reverse ? window - 1. : 0.;
+        const double cursor = position ? rhythm::wrap(first + (position - 1) * speed, window) + speed
+                                       : first;
+        read = tape.loop_position(cursor, window, speed);
+      }
       outputs.phase.value = phase;
       outputs.index.value = index;
       {
         const double dry = p.audio[i];
         double wet = done ? dry
-                          : tape.read(
-                                {slice.start, window}, read, reverse ? -rate : rate,
-                                volume, p.routing.value == p.routing.Add && index)
+                          : tape.read({slice.start, window}, read, speed)
                                 * volume;
         if(p.routing.value == p.routing.Add && index && !done)
           wet += dry;

@@ -91,7 +91,7 @@ struct HalfTime
         tape.playback.jump();
       }
       outputs.phase.value = phase;
-      emit(tape.delay(age * (1. - ratio) + offset, ratio));
+      emit(tape.moving_delay(age * (1. - ratio) + offset, ratio));
       phase += increment;
       if(++age >= tape.history.capacity || phase >= 1. - 1e-10)
       {

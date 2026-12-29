@@ -1283,9 +1283,11 @@ TEST_CASE("Beat Juggler receives MIDI within a split tick on both channels", "[o
   {
     CHECK(node->impl.effect[c].number == 3);
     CHECK(out.channel(c)[14] == (c + 1) * 148.);
-    CHECK(out.channel(c)[15] == (c + 1) * 101.);
-    CHECK(out.channel(c)[16] == (c + 1) * 54.);
-    CHECK(out.channel(c)[27] == (c + 1) * 65.);
+    // Pads two and three start at frames 48 and 96, irrespective of the
+    // sub-block offset of each MIDI hit.
+    CHECK(out.channel(c)[15] == (c + 1) * 49.);
+    CHECK(out.channel(c)[16] == (c + 1) * 97.);
+    CHECK(out.channel(c)[27] == (c + 1) * 108.);
   }
 }
 

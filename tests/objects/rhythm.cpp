@@ -47,6 +47,7 @@ struct Host
   static_assert(avnd::monophonic_audio_processor<Effect>);
   Effect& fx;
   int clock{}, channels{};
+  double tone{};
 
   Host(int n = 1, double rate = 1024.) : fx{[this]() -> Effect& {
     // Keep references held across the layout changes in these tests stable.
@@ -77,7 +78,8 @@ struct Host
     for(int c = 0; c < channels; ++c)
     {
       for(int i = 0; i < frames; ++i)
-        in[c][i] = constant ? 1. : 1000. * c + 1 + clock + i;
+        in[c][i] = tone ? std::sin(.1 + (clock + i) * tone * 2. * std::numbers::pi)
+                        : constant ? 1. : 1000. * c + 1 + clock + i;
       src[c] = in[c].data();
       dst[c] = out[c].data();
     }
@@ -625,7 +627,7 @@ TEST_CASE(
   p.freeze.value = true;
   p.pad.values[1] = 2.f;
   p.pad.values[3] = 2.f;
-  REQUIRE(h.run(7) == std::vector<double>{6, 2, 3, 2, 3, 4, 5});
+  REQUIRE(h.run(7) == std::vector<double>{6, 5, 6, 5, 6, 7, 8});
 }
 
 TEST_CASE("Gater closes after the swung duty period", "[rhythm]")
@@ -972,18 +974,18 @@ TEST_CASE(
   t.end_position_in_quarters = 1.5;
   fx.inputs.pad.values[1] = 2.f;
   fx(t);
-  CHECK(std::vector<double>(dst, dst + 6) == std::vector<double>{1, 2, 1, 2, 11, 12});
+  CHECK(std::vector<double>(dst, dst + 6) == std::vector<double>{1, 2, 1, 2, 3, 4});
   ao::BeatJuggler::ui ui;
   ao::BeatJuggler::ui::bus bus;
-  bus.send_message = [&](int n) { fx.process_message(n); };
+  bus.send_message = [&](auto hit) { fx.process_message(hit); };
   bus.init(ui);
-  ui.pads.mouse_press(260, 13);
+  ui.pads.mouse_press(260, 17);
   fx.inputs.pad.values.clear();
   t.start_position_in_quarters = 1.5;
   t.end_position_in_quarters = 3.;
   fx(t);
-  CHECK(dst[0] == 11);
-  CHECK(dst[2] == 5);
+  CHECK(dst[0] == 3);
+  CHECK(dst[2] == Catch::Approx(13. * 64 / 127));
   CHECK(fx.outputs.index.value == 7);
 }
 
@@ -1011,7 +1013,7 @@ TEST_CASE(
   p.freeze.value = true;
   p.pad.values[0] = 3.f;
   h.run(8);
-  CHECK(h.run(4) == std::vector<double>{1, 2, 3, 4});
+  CHECK(h.run(4) == std::vector<double>{9, 10, 11, 12});
 }
 
 TEST_CASE(
@@ -1378,7 +1380,7 @@ TEST_CASE("Beat Juggler can hold 64 eighth notes at 120 BPM", "[rhythm][bank64]"
   p.bankSize.value = 64;
   for(int n = 0; n < 32; ++n)
     h.run(512);
-  h.fx.process_message(64);
+  h.fx.process_message({64});
   CHECK(h.run(3) == std::vector<double>{1., 2., 3.});
   CHECK(h.fx.outputs.available.value == 64);
   CHECK(h.fx.outputs.index.value == 64);
@@ -1394,18 +1396,18 @@ TEST_CASE("Beat Juggler 8x8 pad hit targets and resizable rolling bank", "[rhyth
   ao::rhythm::Pads pads;
   pads.set_width(587.);
   int hit{};
-  pads.hit = [&](int n) { hit = n; };
-  CHECK(pads.preferred_height() == 52.);
+  pads.hit = [&](auto press) { hit = press.number; };
+  CHECK(pads.preferred_height() == 68.);
   for(int size = 1; size <= 64; ++size)
   {
     CAPTURE(size);
     pads.bankSize = size;
     const int rows = (size + 7) / 8;
-    REQUIRE(pads.preferred_height() == 26. * rows);
+    REQUIRE(pads.preferred_height() == 34. * rows);
     for(int n = 0; n < rows * 8; ++n)
     {
       hit = 0;
-      pads.mouse_press((n % 8 + .5) * pads.width() / 8., (n / 8 + .5) * 26.);
+      pads.mouse_press((n % 8 + .5) * pads.width() / 8., (n / 8 + .5) * 34.);
       CHECK(hit == (n < size ? n + 1 : 0));
     }
     hit = 0;
@@ -1421,7 +1423,8 @@ TEST_CASE("Beat Juggler 8x8 pad hit targets and resizable rolling bank", "[rhyth
   p.pad.values[3] = 64.f;
   auto audio = h.run(8);
   CHECK(h.fx.outputs.available.value == 64);
-  CHECK(audio[3] == (81 - 64) * 512 + 4);
+  // Pad 64 still holds its first take. Base Slice below counts back instead.
+  CHECK(audio[3] == 63 * 512 + 1);
   p.pad.values.clear();
   p.bankSize.value = 8;
   h.run(4);
@@ -1549,4 +1552,224 @@ TEST_CASE("Shuffler repeats wrap the original cache across changing step sizes",
   CHECK(h.run(10) == std::vector<double>{1, 2, 3, 4, 1, 2, 3, 4, 1, 2});
   p.minimum.value = p.maximum.value = 2.f / 1024;
   CHECK(h.run(4) == std::vector<double>{1, 2, 1, 2});
+}
+
+TEST_CASE("Beat Juggler pad press height sets the launched gain", "[rhythm][pad-y]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& fx = h.fx;
+  fx.inputs.grid.value = 4.f / 1024;
+  fx.inputs.fixed.value = true;
+  h.run(65);
+  ao::BeatJuggler::ui ui;
+  ao::BeatJuggler::ui::bus bus;
+  bus.send_message = [&](auto hit) { fx.process_message(hit); };
+  bus.init(ui);
+  auto play = [&](double y) {
+    REQUIRE(ui.pads.mouse_press(20., y));
+    return h.run(1).front();
+  };
+  // Pad 1 starts at frame 61, pad 9 at frame 29 in the fixed bank.
+  CHECK(play(1.) == Catch::Approx(61. / 127));
+  CHECK(play(17.) == Catch::Approx(61. * 64 / 127));
+  CHECK(play(33.) == 61.);
+  CHECK(play(51.) == Catch::Approx(29. * 64 / 127));
+  CHECK_FALSE(ui.pads.mouse_press(20., 34.));
+}
+
+TEST_CASE("Beat Juggler shows the recording destination separately from playback",
+          "[rhythm][write-pad]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& fx = h.fx;
+  auto& p = fx.inputs;
+  p.grid.value = 64.f / 1024;
+  p.bankSize.value = 3;
+  ao::BeatJuggler::ui ui;
+  fx.send_message = [&](auto preview) { ao::BeatJuggler::ui::bus::process_message(ui, preview); };
+  auto record = [&](int frames) {
+    h.run(frames);
+    return ui.pads.preview.writing;
+  };
+  SECTION("Rolling slots advance, retain their takes, and wrap")
+  {
+    CHECK(record(64) == 1);
+    CHECK(record(64) == 2);
+    CHECK(record(64) == 3);
+    fx.process_message({1});
+    CHECK(h.run(64).front() == 1.);
+    CHECK(ui.pads.preview.writing == 1);
+    fx.process_message({2});
+    CHECK(h.run(64).front() == 65.);
+    CHECK(ui.pads.preview.writing == 2);
+    fx.process_message({1});
+    CHECK(h.run(64).front() == 193.);
+    CHECK(ui.pads.preview.index == 1);
+    CHECK(ui.pads.preview.writing == 3);
+    p.freeze.value = true;
+    CHECK(record(64) == 0);
+    p.freeze.value = false;
+    CHECK(record(64) == 1);
+    CHECK(record(64) == 2);
+    fx.process_message({1});
+    CHECK(h.run(1).front() == 449.);
+    p.clear.value = true;
+    CHECK(record(64) == 0);
+    p.clear.value = false;
+    CHECK(record(64) == 1);
+    ui.stop();
+    CHECK(ui.pads.preview.writing == 0);
+  }
+  SECTION("A fixed bank fills oldest first, then stops")
+  {
+    p.fixed.value = true;
+    CHECK(record(64) == 3);
+    CHECK(record(64) == 2);
+    CHECK(record(64) == 1);
+    CHECK(record(64) == 0);
+    fx.process_message({3});
+    CHECK(h.run(1).front() == 1.);
+    fx.process_message({1});
+    CHECK(h.run(1).front() == 129.);
+  }
+  SECTION("Fixed recording only uses pads that fit in history")
+  {
+    p.fixed.value = true;
+    p.bankSize.value = 64;
+    p.grid.value = 2.;
+    CHECK(record(64) == 16);
+  }
+}
+
+TEMPLATE_TEST_CASE(
+    "A 50 ms fade protects internal wraps and transitions on a sine", "[rhythm][fade]",
+    ao::BeatJuggler, ao::BufferFreeze, ao::Retrigger, ao::PitchRepeat, ao::Shuffler,
+    ao::Scatter, ao::TimeShaper, ao::Reverser, ao::HalfTime, ao::TapeRewind,
+    ao::TapeStop, ao::VinylBrake, ao::BeatStretch, ao::Scratch, ao::Modulator, ao::Gater)
+{
+  Host<TestType> h(1, 48000.);
+  auto& p = h.fx.inputs;
+  p.fade.value = .05f;
+  // 110.25 cycles per slice. The endpoints differ even at unity gain.
+  h.tone = 441. / 48000.;
+  if constexpr(std::is_same_v<TestType, ao::BeatJuggler>)
+  {
+    p.grid.value = .25;
+    p.speed.value = GENERATE(1.f, .5f, 1.5f, 2.f);
+    p.reverse.value = GENERATE(false, true);
+  }
+  else if constexpr(std::is_same_v<TestType, ao::BufferFreeze>)
+  {
+    p.time.value = .25;
+    p.speed.value = GENERATE(-.5f, 1.5f);
+  }
+  else if constexpr(std::is_same_v<TestType, ao::PitchRepeat>)
+  {
+    p.time.value = .25;
+    p.semitones.value = 12.f;
+    p.steps.value = 2;
+    p.decay.value = .2f;
+  }
+  else if constexpr(std::is_same_v<TestType, ao::Retrigger>)
+  {
+    p.initial.value = p.final.value = .25;
+    p.pitch.value = 12.f;
+  }
+  else if constexpr(std::is_same_v<TestType, ao::Scatter>)
+  {
+    p.grid.value = .25;
+    p.pitch.value = p.chance.value = 1.f;
+    p.reverse.value = p.repeat.value = 0.f;
+    p.semitones.value = 12.f;
+  }
+  else if constexpr(std::is_same_v<TestType, ao::Shuffler>)
+  {
+    p.minimum.value = p.maximum.value = .25;
+    p.shuffle.value = p.pitch.value = 1.f;
+    p.pitchRange.value = 12.f;
+    p.reverse.value = 0.f;
+  }
+  else if constexpr(std::is_same_v<TestType, ao::TimeShaper>)
+  {
+    p.mapping.value = p.mapping.Delay;
+    p.cycle.value = .25;
+    p.freeze.value = true;
+    p.manual.value = true;
+    p.position.value = 0.f;
+  }
+  else if constexpr(std::is_same_v<TestType, ao::TapeRewind>)
+    p.speed.value = 2.f;
+  else if constexpr(std::is_same_v<TestType, ao::Scratch>)
+  {
+    p.touch.value = true;
+    p.time.value = .125;
+    p.glide.value = .125;
+  }
+  double previous{}, peak{}, energy{};
+  int at{};
+  for(int n = 0; n < 400; ++n)
+  {
+    if constexpr(std::is_same_v<TestType, ao::BeatJuggler>)
+    {
+      if(n == 125 || n == 226 || n == 227)
+        h.fx.process_message({2, n == 226 ? 127 : 64});
+    }
+    if constexpr(std::is_same_v<TestType, ao::Scratch>)
+      if(n == 125)
+        p.position.values[0] = .75f;
+    if(n == 325 || n == 350)
+      p.active.value = n == 350;
+    auto samples = h.run(256);
+    for(int i = 0; i < 256; ++i)
+    {
+      const double v = samples[i];
+      if((n || i) && std::abs(v - previous) > peak)
+      {
+        peak = std::abs(v - previous);
+        at = n * 256 + i;
+      }
+      energy += v * v;
+      previous = v;
+    }
+  }
+  CAPTURE(at);
+  CHECK(energy > 100.);
+  // The maximum step for the input at 2x is 0.116, plus interpolation margin.
+  CHECK(peak < .14);
+}
+
+TEMPLATE_TEST_CASE("Unprocessed steps stay sample-identical with Fade enabled",
+                   "[rhythm][fade]", ao::Scatter, ao::Shuffler)
+{
+  Host<TestType> h;
+  auto& p = h.fx.inputs;
+  p.fade.value = .05f;
+  if constexpr(std::is_same_v<TestType, ao::Scatter>)
+    p.chance.value = 0.f;
+  else
+    p.shuffle.value = 0.f;
+  const auto samples = h.run(512);
+  for(int i = 0; i < 512; ++i)
+    REQUIRE(samples[i] == i + 1.);
+}
+
+TEST_CASE("Beat Juggler: a soft hit stays soft across repeated and interrupted fades",
+          "[rhythm][fade]")
+{
+  Host<ao::BeatJuggler> h;
+  auto& p = h.fx.inputs;
+  p.fade.value = .05f;
+  p.grid.value = .125f;
+  h.run(512, 0, true);
+  h.fx.process_message({2, 32});
+  h.run(91, 0, true);
+  const auto loop = h.run(512, 0, true);
+  for(double v : loop)
+    REQUIRE(v == Catch::Approx(32. / 127));
+  h.fx.process_message({1, 127});
+  auto end = h.run(13, 0, true).back();
+  h.fx.process_message({2, 1});
+  const auto retrigger = h.run(64, 0, true);
+  CHECK(retrigger.front() == end);
+  CHECK(retrigger.back() == Catch::Approx(1. / 127));
 }

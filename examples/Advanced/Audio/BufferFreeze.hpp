@@ -122,9 +122,7 @@ struct BufferFreeze
   rhythm::LiveTape tape;
   void prepare(halp::setup setup) { tape.prepare(setup, 1); }
 
-  rhythm::LoopFade seam;
-  double position{}, previous{}, velocity{};
-  bool wrapped{};
+  double position{};
   int age{}, first{}, last{};
   rhythm::Slice slice;
   void reset() noexcept
@@ -133,8 +131,6 @@ struct BufferFreeze
       slice = {};
     first = last = -1;
     age = 0;
-    wrapped = false;
-    seam = {};
   }
 
   using tick = halp::tick_musical;
@@ -178,36 +174,28 @@ struct BufferFreeze
         first = lo;
         last = hi;
         position = speed < 0. ? size - 1. : 0.;
-        wrapped = true;
       }
       const rhythm::Slice loop{(slice.start + lo) % tape.ring, size};
-      if(wrapped)
+      if(changed || position < 0. || position >= size)
       {
         outputs.repeat(i);
-        if(changed)
-        {
-          seam = {};
-          tape.playback.jump();
-        }
-        else
-          seam.begin(tape.playback, loop, previous, velocity);
+        tape.playback.jump();
       }
+      if((outputs.speed.value == 0.) != (speed == 0.))
+        tape.playback.jump();
+      position = tape.loop_position(position, size, speed);
       outputs.position.value = (lo + position) / slice.size;
       outputs.speed.value = speed;
       {
         const double dry = inputs.audio[i];
-        emit(speed == 0. ? 0. : seam.blend(tape, tape.read(loop, position, speed)));
+        emit(speed == 0. ? 0. : tape.read(loop, position, speed));
         if(speed != 0. && (inputs.overdub.value || inputs.feedback.value != 1.f))
         {
           const int frame = (loop.start + int(position)) % tape.ring;
           tape.record(frame, tape.history[frame] * inputs.feedback.value + dry * inputs.overdub.value);
         }
       }
-      seam.advance();
-      previous = position;
-      velocity = speed;
-      wrapped = position + speed >= size || position + speed < 0.;
-      position = rhythm::wrap(position + speed, size);
+      position += speed;
     });
   }
 };

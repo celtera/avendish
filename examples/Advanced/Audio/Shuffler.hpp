@@ -449,8 +449,10 @@ struct Shuffler
     tape.render(*this, t, [&](int i, auto emit) {
       if(position == length)
       {
+        const bool wasPlaying = source.size != 0;
         choose();
-        tape.playback.jump();
+        if(wasPlaying || source.size)
+          tape.playback.jump();
         outputs.repeat(i);
       }
       outputs.index.value = number;
@@ -462,18 +464,16 @@ struct Shuffler
       else
       {
         const int frame = position < source.size ? position : position % source.size;
-        const double cursor = rhythm::wrap(
-            (speed < 0. ? source.size - 1. : 0.) + frame * speed, source.size);
-        outputs.position.value = cursor / source.size;
-        // Cache the rendered slice incrementally, before its source expires.
+        const double first = speed < 0. ? source.size - 1. : 0.;
+        const double cursor = frame ? rhythm::wrap(first + (frame - 1) * speed, source.size) + speed
+                                    : first;
+        if(replay && frame == 0 && position != 0)
+          tape.playback.jump();
+        const double read = tape.loop_position(cursor, source.size, speed);
+        outputs.position.value = read / source.size;
+        // Cache before the crossfade. A replay has the same internal wraps.
         if(!replay)
-          tape.cache(frame, tape.read(source, cursor, speed));
-        else
-        {
-          if(frame == 0 && position != 0)
-            tape.playback.jump();
-          tape.head = {{tape.ring, source.size}, double(frame), 1.};
-        }
+          tape.cache(frame, tape.read(source, read, speed));
         emit(tape.history[tape.ring + frame]);
       }
       ++position;
