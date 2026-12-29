@@ -42,7 +42,10 @@ config/name=\"avnd_smoke\"
 file(WRITE "${WORK_DIR}/.godot/extension_list.cfg" "res://${_gdext_name}
 ")
 
-file(WRITE "${WORK_DIR}/smoke.gd" "extends SceneTree
+if(SCRIPT)
+  configure_file("${SCRIPT}" "${WORK_DIR}/smoke.gd" COPYONLY)
+else()
+  file(WRITE "${WORK_DIR}/smoke.gd" "extends SceneTree
 func _initialize():
     var cls := \"${CLASS}\"
     if ClassDB.class_exists(cls):
@@ -52,6 +55,7 @@ func _initialize():
         printerr(\"AVND_SMOKE_FAIL: class not registered: \", cls)
         quit(1)
 ")
+endif()
 
 execute_process(
   COMMAND "${GODOT}" --headless --path "${WORK_DIR}" -s res://smoke.gd

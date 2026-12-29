@@ -19,6 +19,11 @@ function(avnd_add_catch_test theTarget theFile)
 endfunction()
 
 if(BUILD_TESTING)
+  if(TARGET Reverser_AUDIO_EFFECT_godot)
+    set_property(TARGET Reverser_AUDIO_EFFECT_godot PROPERTY AVND_GODOT_TEST_SCRIPT
+      "${AVND_SOURCE_DIR}/tests/godot/reverser_properties.gd")
+  endif()
+
   if(NOT TARGET Catch2::Catch2WithMain)
     FetchContent_Declare(
         Catch2
