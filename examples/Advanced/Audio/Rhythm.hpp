@@ -190,7 +190,7 @@ inline int gridFrame(
 
 struct Playback
 {
-  bool discontinuity{}, active{true}, pending{}, frozen{}, jumped{}, cut{}, playing{};
+  bool discontinuity{}, active{true}, pending{}, frozen{}, triggered{}, cut{}, playing{};
   int fade{}, duration{}, limit{}, remaining{};
   double end{}, rate{};
   // Reflect the actual wet signal at a cut, not a reconstruction from a
@@ -285,7 +285,7 @@ struct Playback
 
       limit = fade;
       discontinuity = seek && i == 0;
-      jumped = discontinuity || i == bar;
+      bool jumped = discontinuity || i == bar;
       bool on = events.empty() ? in.active.value : active;
       if(event != events.end() && event->first == i)
         on = (event++)->second;
@@ -309,8 +309,7 @@ struct Playback
       const bool timed = trigger != triggers.end() && trigger->first == i;
       if(timed)
         ++trigger;
-      if(active && timed && in.scope.value == Scope::GUI)
-        jumped = true;
+      triggered = active && timed && in.scope.value == Scope::GUI;
       if(manual || (timed && in.scope.value == Scope::All))
       {
         if(active && !pending)
@@ -321,9 +320,13 @@ struct Playback
       }
       if(pending && i == due)
       {
-        jumped = true;
+        triggered = true;
         pending = false;
       }
+      // A gesture can consume the scheduled impulse after its own controls
+      // for this frame, without discarding a held slice or fading idle audio.
+      if constexpr(!requires { in.trigger.custom_launch; })
+        jumped |= triggered;
       if(jumped)
       {
         reset();

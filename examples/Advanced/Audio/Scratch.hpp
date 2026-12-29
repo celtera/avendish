@@ -25,7 +25,14 @@ struct Scratch
     halp::accurate<halp::hslider_f32<"Position", halp::range{0., 1., 0.5}>> position;
     halp::time_chooser<"Glide", halp::range{0., 1., 0.02}> glide;
     rhythm::Mix mix;
-    rhythm::Trigger trigger;
+    struct : rhythm::Trigger
+    {
+      halp_flag(custom_launch);
+      halp_meta(
+          description,
+          "Scrub from the centre to Position. Hold reuses the captured audio; "
+          "otherwise grab a fresh slice and return to live audio after Glide.")
+    } trigger;
     rhythm::TriggerGrid<8> quantize;
     rhythm::Fade fade;
     struct : halp::accurate<halp::toggle<"Touch">>
@@ -143,11 +150,24 @@ struct Scratch
         ++event;
       }
       touching = rhythm::switched(inputs.touch, i, touching);
-      if(touching || grabbed)
+      const bool held = touching || grabbed;
+      if(tape.playback.triggered)
+      {
+        if(slice.size)
+          tape.playback.jump();
+        if(!held)
+          release();
+        parked = outputs.position.value = .5;
+        if(slice.size)
+          playhead = target = parked * (slice.size - 1);
+        remaining = 0;
+        automated = !held && hand != parked;
+      }
+      else if(held)
         automated = false;
       else if(moved)
         automated = hand != (slice.size > 1 ? playhead / (slice.size - 1) : parked);
-      if(!touching && !grabbed && !automated)
+      if(!held && !automated)
       {
         if(slice.size)
         {

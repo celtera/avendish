@@ -1858,3 +1858,67 @@ TEST_CASE("Reverser Fade follows a fast first pass limited by live capture",
   CHECK(h.fx.direction == -1);
   CHECK(h.run(8, 0, true).back() == 1.);
 }
+
+TEST_CASE("Scratch: Trigger at centre leaves idle live audio untouched",
+          "[rhythm][scratch][scratch-trigger]")
+{
+  Host<ao::Scratch> h(1, 44100.);
+  h.tone = 441. / 44100.;
+  auto& p = h.fx.inputs;
+  p.fade.value = GENERATE(.0025f, .05f);
+  p.time.value = .125f;
+  for(int n = 0; n < 20; ++n)
+    h.run(512);
+  p.trigger.values[16].emplace();
+  const int start = h.clock;
+  const auto samples = h.run(256);
+  CHECK_FALSE(h.fx.slice.size);
+  double error{};
+  for(int i = 0; i < 256; ++i)
+    error = std::max(error, std::abs(samples[i] - std::sin(.1 + (start + i) * h.tone * 2. * std::numbers::pi)));
+  CHECK(error < 1e-12);
+}
+
+TEST_CASE("Scratch: Trigger launches from centre and Hold reuses the captured take",
+          "[rhythm][scratch][scratch-trigger]")
+{
+  Host<ao::Scratch> h;
+  auto& p = h.fx.inputs;
+  p.time.value = 9.f / 1024;
+  p.glide.value = 4.f / 1024;
+  h.run(9);
+  p.position.value = 1.f;
+  SECTION("An unheld launch waits for the impulse and then returns live")
+  {
+    p.trigger.values[2].emplace();
+    CHECK(h.run(8) == std::vector<double>{10, 11, 8, 9, 10, 11, 16, 17});
+    CHECK_FALSE(h.fx.slice.size);
+    p.trigger.values[0].emplace();
+    CHECK(h.run(5) == std::vector<double>{14, 15, 16, 17, 22});
+  }
+  SECTION("Hold keeps the same take and parks after movement")
+  {
+    p.touch.value = true;
+    CHECK(h.run(6) == std::vector<double>{6, 7, 8, 9, 0, 0});
+    p.trigger.values[1].emplace();
+    CHECK(h.run(6) == std::vector<double>{0, 6, 7, 8, 9, 0});
+    p.touch.value = false;
+    CHECK(h.run(1).front() == 22.);
+  }
+  SECTION("Same-frame Position and Hold select the launch target and source")
+  {
+    p.touch.value = true;
+    h.run(6);
+    p.touch.values[1] = false;
+    p.position.values[1] = 0.f;
+    p.trigger.values[1].emplace();
+    CHECK(h.run(6) == std::vector<double>{0, 11, 10, 9, 8, 21});
+  }
+  SECTION("An activation is not a Trigger")
+  {
+    p.active.values[0] = false;
+    p.active.values[2] = true;
+    CHECK(h.run(6) == std::vector<double>{10, 11, 12, 13, 14, 15});
+    CHECK_FALSE(h.fx.slice.size);
+  }
+}
