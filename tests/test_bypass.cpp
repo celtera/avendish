@@ -15,19 +15,40 @@ struct plain_port
 
 struct plain
 {
-  struct bypass
-  {
-    static constexpr int input = 1;
-    static constexpr int output = 0;
-  };
-  struct
+  struct ins
   {
     plain_port gain, signal;
   } inputs;
-  struct
+  struct outs
   {
     plain_port signal;
   } outputs;
+  static constexpr auto bypass_routes()
+  {
+    return std::pair{&ins::signal, &outs::signal};
+  }
+  void operator()() { }
+};
+
+struct plain_several
+{
+  struct
+  {
+    plain_port a;
+    int b;
+  } inputs;
+  struct
+  {
+    plain_port a, copy;
+    int b;
+  } outputs;
+  static constexpr auto bypass_routes()
+  {
+    using ins = decltype(inputs);
+    using outs = decltype(outputs);
+    return std::tuple{
+        std::pair{&ins::b, &outs::b}, std::tuple{&ins::a, &outs::a, &outs::copy}};
+  }
   void operator()() { }
 };
 
@@ -65,18 +86,19 @@ struct plain_silent_about_it
 struct helped
 {
   halp_meta(name, "Helped")
-  halp_bypass(2, 1);
-  struct
+  struct ins
   {
     halp::knob_f32<"Gain"> gain;
     halp::dynamic_audio_bus<"Side", double> side;
     halp::dynamic_audio_bus<"In", double> audio;
   } inputs;
-  struct
+  struct outs
   {
     halp::val_port<"Level", float> level;
     halp::dynamic_audio_bus<"Out", double> audio;
+    halp::dynamic_audio_bus<"Copy", double> copy;
   } outputs;
+  halp_bypass(&ins::audio, &outs::audio, &outs::copy)
   void operator()(int) { }
 };
 
@@ -96,13 +118,18 @@ struct helped_none
 };
 }
 
-static_assert(avnd::get_bypass<plain>().kind == avnd::bypass_kind::ports);
-static_assert(avnd::get_bypass<plain>().input == 1);
-static_assert(avnd::get_bypass<plain>().output == 0);
-static_assert(avnd::get_bypass<plain_none>().kind == avnd::bypass_kind::none);
+template <typename T>
+constexpr auto bypass = avnd::get_bypass<T>();
+using routes = avnd::bypass_route;
+
+static_assert(bypass<plain>.kind == avnd::bypass_kind::routes);
+static_assert(bypass<plain>.routes == std::array{routes{1, 0}});
 static_assert(
-    avnd::get_bypass<plain_silent_about_it>().kind == avnd::bypass_kind::unspecified);
-static_assert(avnd::get_bypass<helped>().kind == avnd::bypass_kind::ports);
-static_assert(avnd::get_bypass<helped>().input == 2);
-static_assert(avnd::get_bypass<helped>().output == 1);
-static_assert(avnd::get_bypass<helped_none>().kind == avnd::bypass_kind::none);
+    bypass<plain_several>.routes
+    == std::array{routes{1, 2}, routes{0, 0}, routes{0, 1}});
+static_assert(bypass<plain_none>.kind == avnd::bypass_kind::none);
+static_assert(bypass<plain_none>.routes.empty());
+static_assert(bypass<plain_silent_about_it>.kind == avnd::bypass_kind::unspecified);
+static_assert(bypass<helped>.kind == avnd::bypass_kind::routes);
+static_assert(bypass<helped>.routes == std::array{routes{2, 1}, routes{2, 2}});
+static_assert(bypass<helped_none>.kind == avnd::bypass_kind::none);

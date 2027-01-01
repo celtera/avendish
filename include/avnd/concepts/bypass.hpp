@@ -4,22 +4,32 @@
 
 #include <avnd/common/concepts_polyfill.hpp>
 
+#include <tuple>
+#include <utility>
+
 namespace avnd
 {
 /**
- * "bypass" concept: the ports between which the input goes unchanged when the
- * host bypasses the processor. They are given by their position in the inputs
- * and the outputs, controls included, e.g.
+ * "bypass routes" concept: the ports between which the input goes unchanged when
+ * the host bypasses the processor. A route has a pointer to a member of the inputs,
+ * then one to each of the members of the outputs where it goes:
  *
- *   struct bypass { enum { input = 1, output = 0 }; };
+ *   static constexpr auto bypass_routes()
+ *   {
+ *     return std::tuple{&ins::audio, &outs::audio, &outs::copy};
+ *   }
  *
- * or anything else with such constants. A processor that does not say leaves
- * the choice to the host.
+ * or there are several of them, each a tuple or a pair:
+ *
+ *     return std::tuple{
+ *         std::pair{&ins::audio, &outs::audio}, std::pair{&ins::midi, &outs::midi}};
+ *
+ * An output gets a single input. A processor that does not say leaves the choice
+ * to the host.
  */
 template <typename T>
-concept has_bypass_ports = requires {
-  { int(T::bypass::input) };
-  { int(T::bypass::output) };
+concept has_bypass_routes = requires {
+  std::tuple_size<decltype(T::bypass_routes())>::value;
 };
 
 //! The processor has nothing to pass: bypassed, it is silent.
