@@ -35,6 +35,7 @@
 #include <avnd/concepts/schedule.hpp>
 #include <avnd/concepts/smooth.hpp>
 #include <avnd/concepts/soundfile.hpp>
+#include <avnd/concepts/bypass.hpp>
 #include <avnd/concepts/synth.hpp>
 #include <avnd/concepts/temporality.hpp>
 #include <avnd/concepts/tensor.hpp>
